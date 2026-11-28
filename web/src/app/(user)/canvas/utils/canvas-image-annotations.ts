@@ -69,9 +69,21 @@ export function createAnnotationVersion(
     };
 }
 
-export async function renderAnnotatedImage(sourceUrl: string, elements: CanvasDraftElement[]) {
-    const image = await loadImage(sourceUrl);
-    const canvas = document.createElement("canvas");
+export type AnnotationImage = CanvasImageSource & { naturalWidth: number; naturalHeight: number };
+export type AnnotationCanvas = {
+    width: number;
+    height: number;
+    getContext: (contextId: "2d") => CanvasRenderingContext2D | null;
+    toBlob: (callback: BlobCallback, type?: string) => void;
+};
+export type AnnotationRenderRuntime = {
+    loadImage: (sourceUrl: string) => Promise<AnnotationImage>;
+    createCanvas: () => AnnotationCanvas;
+};
+
+export async function renderAnnotatedImage(sourceUrl: string, elements: CanvasDraftElement[], runtime: AnnotationRenderRuntime = browserAnnotationRenderRuntime) {
+    const image = await runtime.loadImage(sourceUrl);
+    const canvas = runtime.createCanvas();
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
     const context = canvas.getContext("2d");
@@ -81,6 +93,11 @@ export async function renderAnnotatedImage(sourceUrl: string, elements: CanvasDr
     const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error("图片合成失败")), "image/png"));
     return { blob, width: canvas.width, height: canvas.height };
 }
+
+const browserAnnotationRenderRuntime: AnnotationRenderRuntime = {
+    loadImage: async (sourceUrl) => loadImage(sourceUrl),
+    createCanvas: () => document.createElement("canvas"),
+};
 
 function loadImage(source: string) {
     return new Promise<HTMLImageElement>((resolve, reject) => {

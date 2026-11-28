@@ -11,7 +11,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasAnnotationDocument, CanvasDraftElement } from "../types";
 import { annotationCompositionPlan, annotationElements, currentAnnotationVersion, createAnnotationVersion, drawAnnotation, renderAnnotatedImage } from "../utils/canvas-image-annotations";
 
-export function CanvasImageAnnotationDialog({ open, nodeId, source, document, onClose, onSave }: {
+export function CanvasImageAnnotationDialog({ open, nodeId, source, document, onClose, onSave, onSaving, onSaveFailed, onReady }: {
     open: boolean;
     nodeId: string;
     source: string;
