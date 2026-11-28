@@ -238,8 +238,8 @@ export function CanvasNodeHoverToolbar({
     return (
         <>
             <div
-                className="canvas-glass-surface-strong fx-popover-in absolute z-[70] flex flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-1.5 overflow-visible rounded-xl border px-2 py-0.5 text-[13px]"
-                style={{ left, top, maxWidth: "min(800px, calc(100vw - 32px))", color: theme.node.text }}
+                className="canvas-glass-surface-strong fx-popover-in absolute z-[70] flex w-max flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-1.5 overflow-visible rounded-xl border px-2 py-0.5 text-[13px]"
+                style={{ left, top, maxWidth: "min(800px, calc(100% - 32px))", color: theme.node.text }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
                     if (!imageToolSettingsOpen) onLeave();

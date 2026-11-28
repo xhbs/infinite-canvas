@@ -113,7 +113,6 @@ body:has(.canvas-ui) .ant-modal :where(button, a, input, select, textarea, [tabi
 
 .canvas-glass-surface,
 .canvas-glass-surface-strong {
-    position: relative;
     isolation: isolate;
     border-color: var(--glass-border) !important;
     box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight) !important;
