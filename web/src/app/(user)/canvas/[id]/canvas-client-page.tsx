@@ -76,6 +76,7 @@ import { CanvasNode } from "../components/canvas-node";
 import { CanvasDraftEditor } from "../components/canvas-draft-editor";
 import { CanvasImageAnnotationDialog } from "../components/canvas-image-annotation-dialog";
 import { annotationDocumentForNode } from "../utils/canvas-image-annotations";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, setCanvasImageAnnotationReadiness } from "@/services/canvas-image-annotation-guard";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode, type CanvasVideoFrameOption } from "../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../components/canvas-video-settings-popover";
 import { CanvasToolbar } from "../components/canvas-toolbar";
@@ -2766,44 +2767,64 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             const document = annotationDocumentForNode(target);
             const imageUrl = await resolveImageUrl(document.source.storageKey, document.source.content || target.metadata?.content || "");
             if (!imageUrl) throw new Error("原图资源不可用");
-            setAnnotationEditor({ nodeId: target.id, document: { ...document, source: { ...document.source, content: imageUrl } }, source: imageUrl });
+            setAnnotationEditor({ nodeId: target.id, document: { ...document, source: { ...document.source, content: document.source.content.startsWith("blob:") ? "" : document.source.content } }, source: imageUrl });
         } catch (error) {
             message.error(error instanceof Error ? `无法打开标注：${error.message}` : "无法打开标注");
         }
     }, [message]);
 
-    const saveImageAnnotations = useCallback(async (nodeId: string, baselineVersionId: string, blob: Blob, width: number, height: number, document: ReturnType<typeof annotationDocumentForNode>) => {
+    const saveImageAnnotations = useCallback(async (nodeId: string, baselineVersionId: string, blob: Blob | null, width: number, height: number, document: ReturnType<typeof annotationDocumentForNode>) => {
         const node = nodesRef.current.find((item) => item.id === nodeId);
         if (!node || !isCanvasImageReferenceNode(node)) throw new Error("目标图片已不存在");
         const currentVersionId = node.metadata?.annotationDocument?.currentVersionId || "version-0";
         if (currentVersionId !== baselineVersionId && node.metadata?.annotationDocument) throw new Error("图片标注已在其他页面更新，请重新打开");
-        const stored = await uploadImage(blob);
+        const originalSource = blob ? null : await resolveImageUrl(document.source.storageKey, document.source.content || "");
+        if (!blob && !originalSource) throw new Error("原图资源不可用，无法移除全部标注");
+        const stored = blob ? await uploadImage(blob) : null;
         const latest = nodesRef.current.find((item) => item.id === nodeId);
         if (!latest || latest.metadata?.storageKey !== node.metadata?.storageKey || latest.metadata?.content !== node.metadata?.content) throw new Error("图片已被替换，标注结果未应用");
+        const effectiveUrl = stored?.url || originalSource || document.source.content;
+        const effectiveStorageKey = stored?.storageKey || document.source.storageKey;
         const nextNodes = nodesRef.current.map((item) => item.id === nodeId || item.metadata?.isBatchRoot && item.metadata.primaryImageId === nodeId ? {
             ...item,
             metadata: {
                 ...item.metadata,
-                content: stored.url,
-                storageKey: stored.storageKey,
-                bytes: stored.bytes,
-                mimeType: stored.mimeType,
-                naturalWidth: width,
-                naturalHeight: height,
-                annotationDocument: { ...document, source: { ...document.source, content: document.source.content || node.metadata?.content || "" } },
+                content: effectiveUrl,
+                storageKey: effectiveStorageKey,
+                bytes: stored?.bytes || document.source.bytes,
+                mimeType: stored?.mimeType || document.source.mimeType || node.metadata?.mimeType,
+                naturalWidth: stored?.width || document.source.width || width,
+                naturalHeight: stored?.height || document.source.height || height,
+                annotationStatus: "ready",
+                annotationError: undefined,
+                annotationDocument: document,
                 annotations: undefined,
             },
         } : item);
         try {
             await commitProject(projectId, { nodes: nextNodes });
         } catch (error) {
-            await deleteStoredImages([stored.storageKey]).catch(() => undefined);
+            if (stored) await deleteStoredImages([stored.storageKey]).catch(() => undefined);
             throw error;
         }
         nodesRef.current = nextNodes;
         setNodes(nextNodes);
         await deleteImagePreviews([`canvas-node:${projectId}:${nodeId}`]);
     }, [commitProject, projectId]);
+
+    const setAnnotationReadiness = useCallback((nodeId: string, state: "processing" | "error" | null, error?: string) => {
+        setCanvasImageAnnotationReadiness(nodeId, state);
+        const nextNodes = nodesRef.current.map((item) => {
+            if (item.id !== nodeId && !(item.metadata?.isBatchRoot && item.metadata.primaryImageId === nodeId)) return item;
+            const annotationStatus = state || (item.metadata?.annotationStatus ? "ready" : undefined);
+            const annotationError = state === "error" ? error || "标注保存失败" : undefined;
+            if (item.metadata?.annotationStatus === annotationStatus && item.metadata?.annotationError === annotationError) return item;
+            return { ...item, metadata: { ...item.metadata, annotationStatus, annotationError } };
+        });
+        if (nextNodes.every((item, index) => item === nodesRef.current[index])) return;
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+    }, []);
 
     const disconnectNodeReference = useCallback((fromNodeId: string, toNodeId: string) => {
         setConnections((prev) => prev.filter((connection) => connection.fromNodeId !== fromNodeId || connection.toNodeId !== toNodeId));
@@ -3240,7 +3261,13 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const title = buildAngleLabel(params);
             const prompt = buildAnglePrompt(params);
-            const referenceImages = [{ id: node.id, name: `image-${node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey }];
+            let referenceImages: ReferenceImage[];
+            try {
+                referenceImages = sourceNodeReferenceImages(node);
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "图片标注尚未就绪");
+                return;
+            }
             const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, referenceImages);
             const clientTaskId = `client_image_task_${nanoid()}`;
             const startedAt = Date.now();
@@ -3539,9 +3566,16 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             }
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent) && !overwriteExisting;
-            const generationContext = draftTaskId ? buildNodeGenerationContext(nodeId, [], [], prompt) : await hydrateNodeGenerationContext(
-                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
-            );
+            let generationContext: NodeGenerationContext;
+            try {
+                generationContext = draftTaskId ? buildNodeGenerationContext(nodeId, [], [], prompt) : await hydrateNodeGenerationContext(
+                    buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
+                );
+            } catch (error) {
+                if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
+                message.error(error instanceof Error ? error.message : "参考图片不可用");
+                return;
+            }
             const effectivePrompt = generationContext.prompt.trim();
             const requestPrompt =
                 mode === "video" || (mode === "image" && !isPanoramaNodeType(sourceNode?.type))
@@ -3584,9 +3618,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 } : node));
                 if (mode === "image" && isPanoramaNodeType(sourceNode?.type)) {
                     const panoramaSourcePrompt = prompt.trim();
-                    const sourceReference: ReferenceImage[] = sourceNode?.metadata?.content
-                        ? [{ id: sourceNode.id, name: `image-${sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, storageKey: sourceNode.metadata.storageKey }]
-                        : [];
+                    const sourceReference: ReferenceImage[] = sourceNodeReferenceImages(sourceNode);
                     const referenceImages = [...generationContext.referenceImages, ...sourceReference];
                     const panoramaPrompt = buildPanoramaPrompt(effectivePrompt, referenceImages.length > 0);
                     const panoramaGenerationConfig = { ...generationConfig, size: PANORAMA_IMAGE_SIZE };
@@ -3748,10 +3780,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     const isEmptyImageNode = isImageNode && (overwriteExisting || !sourceNode?.metadata?.content);
                     const batchRoot = overwriteExisting && sourceNode?.metadata?.batchRootId ? nodesRef.current.find((node) => node.id === sourceNode.metadata?.batchRootId && node.metadata?.isBatchRoot) : undefined;
                     const createBatchRoot = count > 1 && !batchRoot;
-                    const sourceReference =
-                        isImageNode && sourceNode?.metadata?.content && !overwriteExisting
-                            ? [{ id: sourceNode.id, name: `image-${sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, storageKey: sourceNode.metadata.storageKey }]
-                            : [];
+                    const sourceReference = isImageNode && !overwriteExisting ? sourceNodeReferenceImages(sourceNode) : [];
                     const referenceImages = [...generationContext.referenceImages, ...sourceReference];
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
                     const generationMetadata = buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages);
@@ -4034,11 +4063,14 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 const answers = await Promise.all(
                     (childIds.length ? childIds : [nodeId]).map((targetNodeId) => {
                         let localStreamed = "";
-                        return submitNodeTask(targetNodeId, textTaskId, async (signal) => ({ id: textTaskId, status: "completed", text: await requestImageQuestion(generationConfig, buildNodeChatMessages({ ...generationContext, prompt: effectivePrompt }), (text) => {
-                            localStreamed = text;
-                            streamed = text;
-                            setNodes((prev) => isNodeTaskActive(targetNodeId, textTaskId) && prev.some((node) => node.id === targetNodeId && node.metadata?.clientTaskId === textTaskId) ? prev.map((node) => (node.id === targetNodeId ? { ...node, type: CanvasNodeType.Text, metadata: { ...node.metadata, content: text, status: NODE_STATUS_LOADING } } : node)) : prev);
-                        }, signal) }), overwriteExisting ? runningRequest : undefined).then((task) => ({ nodeId: targetNodeId, content: task.text || localStreamed })).catch((error) => {
+                        return submitNodeTask(targetNodeId, textTaskId, async (signal) => {
+                            assertCanvasImageAnnotationsReady([...generationContext.referenceImages, ...(generationContext.firstFrame ? [generationContext.firstFrame] : []), ...(generationContext.lastFrame ? [generationContext.lastFrame] : [])]);
+                            return { id: textTaskId, status: "completed", text: await requestImageQuestion(generationConfig, buildNodeChatMessages({ ...generationContext, prompt: effectivePrompt }), (text) => {
+                                localStreamed = text;
+                                streamed = text;
+                                setNodes((prev) => isNodeTaskActive(targetNodeId, textTaskId) && prev.some((node) => node.id === targetNodeId && node.metadata?.clientTaskId === textTaskId) ? prev.map((node) => (node.id === targetNodeId ? { ...node, type: CanvasNodeType.Text, metadata: { ...node.metadata, content: text, status: NODE_STATUS_LOADING } } : node)) : prev);
+                            }, signal) };
+                        }, overwriteExisting ? runningRequest : undefined).then((task) => ({ nodeId: targetNodeId, content: task.text || localStreamed })).catch((error) => {
                             if (!isNodeTaskActive(targetNodeId, textTaskId)) return { nodeId: targetNodeId, content: "" };
                             throw error;
                         });
@@ -4765,7 +4797,13 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 return;
             }
 
-            const context = hasSavedImageMetadata ? null : await hydrateNodeGenerationContext(buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || ""));
+            let context: NodeGenerationContext | null;
+            try {
+                context = hasSavedImageMetadata ? null : await hydrateNodeGenerationContext(buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || ""));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "参考图片不可用");
+                return;
+            }
             const prompt = (isPanorama ? savedImageMetadata?.panoramaFinalPrompt || "" : savedImageMetadata?.prompt || context?.prompt || "").trim();
             const requestPrompt = isPanorama ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
             const styledRequestPrompt = isPanorama ? requestPrompt : appendGenerationStyle(requestPrompt, node.metadata?.stylePrompt);
@@ -4776,8 +4814,14 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             }
             const generationType = savedImageMetadata?.generationType;
             const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
-            const retryReferenceImages =
-                hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(batchRoot || sourceNode)) : [];
+            let retryReferenceImages: ReferenceImage[] | null;
+            try {
+                retryReferenceImages = hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(batchRoot || sourceNode)) : [];
+                if (retryReferenceImages) assertCanvasImageAnnotationsReady(retryReferenceImages);
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "参考图片不可用");
+                return;
+            }
             if (useReferenceImages && !retryReferenceImages) {
                 message.error("参考图片已丢失，无法继续重试");
                 setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: "参考图片已丢失，无法继续重试" } } : item)));
@@ -4804,10 +4848,13 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 if (node.type === CanvasNodeType.Text) {
                     if (!context) return;
                     let streamed = "";
-                    const task = await submitNodeTask(node.id, retryClientTaskId, async (signal) => ({ id: retryClientTaskId, status: "completed", text: await requestImageQuestion(generationConfig, buildNodeChatMessages({ ...context, prompt }), (text) => {
-                        streamed = text;
-                        setNodes((prev) => isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId) ? prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: text, status: NODE_STATUS_LOADING } } : item)) : prev);
-                    }, signal) }));
+                    const task = await submitNodeTask(node.id, retryClientTaskId, async (signal) => {
+                        assertCanvasImageAnnotationsReady([...context.referenceImages, ...(context.firstFrame ? [context.firstFrame] : []), ...(context.lastFrame ? [context.lastFrame] : [])]);
+                        return { id: retryClientTaskId, status: "completed", text: await requestImageQuestion(generationConfig, buildNodeChatMessages({ ...context, prompt }), (text) => {
+                            streamed = text;
+                            setNodes((prev) => isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId) ? prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: text, status: NODE_STATUS_LOADING } } : item)) : prev);
+                        }, signal) };
+                    });
                     setNodes((prev) => isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId) ? prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: task.text || streamed, prompt, status: NODE_STATUS_SUCCESS } } : item)) : prev);
                     return;
                 }
@@ -5722,7 +5769,10 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     open
                     source={annotationEditor.source}
                     document={annotationEditor.document}
-                    onClose={() => setAnnotationEditor(null)}
+                    onSaving={() => setAnnotationReadiness(annotationEditor.nodeId, "processing")}
+                    onSaveFailed={(error) => setAnnotationReadiness(annotationEditor.nodeId, "error", error)}
+                    onReady={() => setAnnotationReadiness(annotationEditor.nodeId, null)}
+                    onClose={() => { setAnnotationReadiness(annotationEditor.nodeId, null); setAnnotationEditor(null); }}
                     onSave={(blob, width, height, document) => saveImageAnnotations(annotationEditor.nodeId, annotationEditor.document.currentVersionId, blob, width, height, document)}
                 />
             ) : null}
@@ -6899,6 +6949,7 @@ function canvasTaskFailed(status?: string) {
 }
 
 async function submitCanvasWorkflowTask(ref: WorkflowRef, config: AiConfig, mode: "image" | "video" | "audio", prompt: string, images: ReferenceImage[], videos: ReferenceVideo[], audios: ReferenceAudio[], nodeId: string, projectId: string, clientTaskId: string, onServerTask?: () => void, signal?: AbortSignal) {
+    assertCanvasImageAnnotationsReady(images);
     const token = useUserStore.getState().token;
     if (!token) throw new Error("工作流生成需要先登录");
     const [referenceImages, referenceVideos, referenceAudios] = await Promise.all([
@@ -6975,15 +7026,8 @@ function findRetrySourceNode(nodeId: string, nodes: CanvasNodeData[], connection
 
 function sourceNodeReferenceImages(node: CanvasNodeData | null) {
     if (!node || !isCanvasImageReferenceNode(node)) return [];
-    return [
-        {
-            id: node.id,
-            name: `image-${node.id}.png`,
-            type: node.metadata.mimeType || "image/png",
-            dataUrl: node.metadata.content,
-            storageKey: node.metadata.storageKey,
-        },
-    ];
+    assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus });
+    return [{ id: node.id, name: `image-${node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey, annotationStatus: canvasImageAnnotationStatus({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content }) || node.metadata.annotationStatus }];
 }
 
 function isAudioFile(file: File) {

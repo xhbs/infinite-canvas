@@ -15,6 +15,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { fetchAutoDLWorkflows } from "./autodl";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
 import type { ReferenceImage } from "@/types/image";
+import { assertCanvasImageAnnotationsReady } from "@/services/canvas-image-annotation-guard";
 import { nanoid } from "nanoid";
 
 export type ChatCompletionMessage = {
@@ -875,6 +876,7 @@ async function requestAndParseImages(fetchResponse: () => Promise<Response>, par
 }
 
 async function requestImages(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], signal?: AbortSignal): Promise<GeneratedImage[]> {
+    assertCanvasImageAnnotationsReady(references);
 	const translation = await findParameterTranslation(config);
 	if (translation) {
 		const input = await imageTranslationInput(config,prompt,references,createImageRequestParams(config));
@@ -901,6 +903,7 @@ async function requestImages(config: AiConfig & { seedIndex?: number; seedCount?
 }
 
 async function imageTranslationInput(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams): Promise<TranslationInput> {
+    assertCanvasImageAnnotationsReady(references);
     return {
         kind: "image",
         variables: {
@@ -910,7 +913,7 @@ async function imageTranslationInput(config: AiConfig, prompt: string, reference
             aspectRatio: normalizeTranslationAspectRatio(config.size),
             quality: config.quality,
             count: params.n,
-            images: await Promise.all(references.map(async (ref) => publicHttpUrl(ref.url) || publicHttpUrl(ref.dataUrl) || imageToDataUrl(ref))),
+            images: await Promise.all(references.map(async (ref) => ref.annotationStatus ? imageToDataUrl(ref) : publicHttpUrl(ref.url) || publicHttpUrl(ref.dataUrl) || imageToDataUrl(ref))),
         },
     };
 }
@@ -950,6 +953,7 @@ export async function requestGeneration(config: AiConfig & { seedIndex?: number;
 
 export async function requestEdit(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[]) {
     try {
+        assertCanvasImageAnnotationsReady(references);
         const images = await requestImages(config, prompt, references);
         refreshRemoteUser(config);
         return syncGeneratedImages(images);
@@ -960,6 +964,7 @@ export async function requestEdit(config: AiConfig & { seedIndex?: number; seedC
 }
 
 export async function createCanvasImageTask(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions = {}): Promise<CanvasImageTask> {
+    assertCanvasImageAnnotationsReady(references);
     const taskId = options.clientTaskId || config.aiLogContext?.taskId || nanoid();
     config = { ...config, aiLogContext: { nodeId: options.nodeId || config.aiLogContext?.nodeId, taskId } };
 	const translation = await findParameterTranslation(config);
@@ -1038,6 +1043,7 @@ async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: num
     if (references.length && isAgnesImageModel(config.model)) {
         const imageUrls = await Promise.all(
             references.map(async (ref) => {
+                if (ref.annotationStatus) return imageToDataUrl(ref);
                 const resolvedUrl = await resolveImageUrl(ref.storageKey, "");
                 for (const url of [ref.dataUrl, ref.url, resolvedUrl]) {
                     const publicUrl = publicHttpUrl(url);
@@ -1063,7 +1069,7 @@ async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: num
         const reference = references[0];
         const resolvedUrl = await resolveImageUrl(reference.storageKey, "");
         let imageUrl = "";
-        for (const value of [reference.url, resolvedUrl, reference.dataUrl]) {
+        for (const value of reference.annotationStatus ? [] : [reference.url, resolvedUrl, reference.dataUrl]) {
             const publicUrl = publicHttpUrl(value);
             if (publicUrl && new URL(publicUrl).protocol === "https:") {
                 imageUrl = publicUrl;
@@ -1076,7 +1082,7 @@ async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: num
                 throw new ImageRequestError("Chengmeng 图片编辑需要公网 HTTPS 图片地址，请先配置又拍云参考图存储");
             }
             options.signal?.throwIfAborted();
-            const source = await resolveImageUrl(reference.storageKey, reference.dataUrl || reference.url || "");
+            const source = reference.annotationStatus ? await imageToDataUrl(reference) : await resolveImageUrl(reference.storageKey, reference.dataUrl || reference.url || "");
             if (!source) throw new ImageRequestError("参考图片不可用，无法上传至又拍云");
             const response = await fetch(source, { signal: options.signal });
             if (!response.ok) throw new ImageRequestError(`读取参考图片失败：HTTP ${response.status}`);
@@ -1175,6 +1181,7 @@ async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: num
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: ChatCompletionMessage[], onDelta: (text: string) => void, signal?: AbortSignal) {
+    assertCanvasImageAnnotationsReady(messages.flatMap((message) => Array.isArray(message.content) ? message.content.flatMap((part) => part.type === "image_url" ? [{ url: part.image_url.url, dataUrl: part.image_url.url }] : []) : []));
     if (isGeminiConfig(config)) return requestGeminiText(config, messages, onDelta, signal);
     let answer = "";
 
@@ -1476,6 +1483,7 @@ async function requestAgnesImageEdit(config: AiConfig & { seedIndex?: number; se
     // 获取所有参考图的公共 HTTP 链接或降级为 base64 数组，完美对齐 extra_body.image
     const imageUrls = await Promise.all(
         references.map(async (ref) => {
+            if (ref.annotationStatus) return imageToDataUrl(ref);
             const resolvedUrl = await resolveImageUrl(ref.storageKey, "");
             for (const url of [ref.dataUrl, ref.url, resolvedUrl]) {
                 const publicUrl = publicHttpUrl(url);

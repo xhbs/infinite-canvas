@@ -1,4 +1,3 @@
-import { nanoid } from "nanoid";
 import type { CanvasAnnotationDocument, CanvasAnnotationVersion, CanvasDraftElement, CanvasNodeData } from "../types";
 
 export function annotationDocumentForNode(node: CanvasNodeData): CanvasAnnotationDocument {
@@ -8,7 +7,14 @@ export function annotationDocumentForNode(node: CanvasNodeData): CanvasAnnotatio
     const batchId = "legacy-annotations";
     const versionId = "version-0";
     return {
-        source: { content: node.metadata?.content || "", storageKey: node.metadata?.storageKey, mimeType: node.metadata?.mimeType },
+        source: {
+            content: node.metadata?.content?.startsWith("blob:") ? "" : node.metadata?.content || "",
+            storageKey: node.metadata?.storageKey,
+            mimeType: node.metadata?.mimeType,
+            width: node.metadata?.naturalWidth,
+            height: node.metadata?.naturalHeight,
+            bytes: node.metadata?.bytes,
+        },
         batches: elements.length ? [{ id: batchId, createdAt: "", elements }] : [],
         versions: [{ id: versionId, createdAt: "", activeBatchIds: elements.length ? [batchId] : [], summary: "原图" }],
         currentVersionId: versionId,
@@ -21,7 +27,16 @@ export function currentAnnotationVersion(document: CanvasAnnotationDocument) {
 
 export function annotationElements(document: CanvasAnnotationDocument, version: CanvasAnnotationVersion) {
     const batches = new Map(document.batches.map((batch) => [batch.id, batch]));
-    return version.activeBatchIds.flatMap((id) => batches.get(id)?.elements || []);
+    return version.activeBatchIds.flatMap((id) => {
+        const batch = batches.get(id);
+        if (!batch) throw new Error(`标注版本引用了不存在的批次：${id}`);
+        return batch.elements;
+    });
+}
+
+export function annotationCompositionPlan(document: CanvasAnnotationDocument, version: CanvasAnnotationVersion) {
+    const elements = annotationElements(document, version);
+    return { elements, useOriginal: elements.length === 0 };
 }
 
 export function createAnnotationVersion(
@@ -29,13 +44,14 @@ export function createAnnotationVersion(
     activeBatchIds: string[],
     addedElements: CanvasDraftElement[],
     restoredFrom?: string,
+    createId: () => string = () => globalThis.crypto.randomUUID(),
 ) {
     const current = currentAnnotationVersion(document);
-    const newBatch = addedElements.length ? { id: nanoid(), createdAt: new Date().toISOString(), elements: addedElements } : null;
+    const newBatch = addedElements.length ? { id: createId(), createdAt: new Date().toISOString(), elements: addedElements } : null;
     const nextActive = [...new Set([...activeBatchIds, ...(newBatch ? [newBatch.id] : [])])];
     if (!newBatch && current && nextActive.length === current.activeBatchIds.length && nextActive.every((id, index) => id === current.activeBatchIds[index])) return null;
     const version: CanvasAnnotationVersion = {
-        id: nanoid(),
+        id: createId(),
         createdAt: new Date().toISOString(),
         activeBatchIds: nextActive,
         summary: restoredFrom ? `恢复到版本 ${restoredFrom}` : newBatch ? `新增批次（${addedElements.length} 项）` : "调整生效批次",

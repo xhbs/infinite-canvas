@@ -4,6 +4,7 @@ import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, canvasImageAnnotationStatus } from "@/services/canvas-image-annotation-guard";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
 import { getGenerationResourceNodes, isCanvasImageReferenceNode } from "../utils/canvas-resource-references";
 
@@ -183,7 +184,7 @@ function buildCanvasVideoAdvancedContext(sourceNode: CanvasNodeData | undefined,
 }
 
 function inputToElementReference(input: NodeGenerationInput | undefined): VideoElementReference | null {
-    if (input?.image) return { id: input.nodeId, kind: "image", name: input.image.name, type: input.image.type, dataUrl: input.image.dataUrl, storageKey: input.image.storageKey };
+    if (input?.image) return { id: input.nodeId, kind: "image", name: input.image.name, type: input.image.type, dataUrl: input.image.dataUrl, storageKey: input.image.storageKey, annotationStatus: input.image.annotationStatus };
     if (input?.video) return { id: input.nodeId, kind: "video", name: input.video.name, type: input.video.type, url: input.video.url, storageKey: input.video.storageKey, bytes: input.video.bytes, width: input.video.width, height: input.video.height, durationMs: input.video.durationMs };
     if (input?.audio) return { id: input.nodeId, kind: "audio", name: input.audio.name, type: input.audio.type, url: input.audio.url, storageKey: input.audio.storageKey, durationMs: input.audio.durationMs };
     return null;
@@ -217,6 +218,7 @@ export function buildNodeChatMessages(context: NodeGenerationContext): ChatCompl
 }
 
 export async function hydrateNodeGenerationContext(context: NodeGenerationContext) {
+    assertCanvasImageAnnotationsReady([...context.referenceImages, ...(context.firstFrame ? [context.firstFrame] : []), ...(context.lastFrame ? [context.lastFrame] : [])]);
     const hydrateImage = async (image: ReferenceImage) => {
         const url = image.url || (/^https?:\/\//i.test(image.dataUrl) ? image.dataUrl : undefined);
         return url ? { ...image, url } : { ...image, dataUrl: await imageToDataUrl(image) };
@@ -244,12 +246,14 @@ function generationLabel(type: NodeGenerationInput["type"], index: number) {
 
 function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
     if (!isCanvasImageReferenceNode(node) || !node.metadata?.content) return null;
+    assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus });
     return {
         id: node.id,
         name: `image-${node.id}.png`,
         type: node.metadata.mimeType || "image/png",
         dataUrl: node.metadata.content,
         storageKey: node.metadata.storageKey,
+        annotationStatus: canvasImageAnnotationStatus({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content }) || node.metadata.annotationStatus,
     };
 }
 

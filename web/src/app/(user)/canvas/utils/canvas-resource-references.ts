@@ -2,6 +2,7 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import { CanvasNodeType, type CanvasAssistantReference, type CanvasConnection, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "./canvas-panorama";
+import { canvasImageAnnotationStatus } from "@/services/canvas-image-annotation-guard";
 
 export type CanvasResourceKind = "image" | "video" | "audio" | "text";
 
@@ -24,7 +25,7 @@ export function assistantReferenceContentFromNode(node: CanvasNodeData): Partial
         return text ? { text } : null;
     }
     if (!content) return null;
-    if (isCanvasImageReferenceNode(node)) return { dataUrl: content, url: undefined, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType };
+    if (isCanvasImageReferenceNode(node)) return { dataUrl: content, url: undefined, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType, annotationStatus: canvasImageAnnotationStatus({ id: node.id, storageKey: node.metadata?.storageKey, dataUrl: content, annotationStatus: node.metadata?.annotationStatus }) || node.metadata?.annotationStatus };
     if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) return { dataUrl: undefined, url: content, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType };
     return null;
 }

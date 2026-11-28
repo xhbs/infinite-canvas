@@ -10,6 +10,7 @@ import { getBridgeMedia, putBridgeMedia } from "@/services/canvas-bridge-media";
 import { apiGet } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
 import { useUserStore } from "@/stores/use-user-store";
+import { assertCanvasImageAnnotationReady } from "@/services/canvas-image-annotation-guard";
 
 export type UploadedImage = {
     url: string;
@@ -562,7 +563,11 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
     return url;
 }
 
-export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
+export async function imageToDataUrl(image: { id?: string; url?: string; dataUrl?: string; storageKey?: string }) {
+    assertCanvasImageAnnotationReady(image);
+    if (image.id && image.id !== image.storageKey && image.id !== image.url && image.id !== image.dataUrl) {
+        assertCanvasImageAnnotationReady({ id: image.id });
+    }
     const serverObjectId = image.storageKey?.startsWith("server:") ? image.storageKey.slice("server:".length) : "";
     const directGuestObject = image.storageKey?.startsWith("server:webdav:");
     const hasPersistedUrl = [image.dataUrl, image.url].some((url) => Boolean(url && !url.startsWith("blob:")));

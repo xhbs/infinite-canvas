@@ -9,7 +9,7 @@ import { nanoid } from "nanoid";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasAnnotationDocument, CanvasDraftElement } from "../types";
-import { annotationElements, currentAnnotationVersion, createAnnotationVersion, drawAnnotation, renderAnnotatedImage } from "../utils/canvas-image-annotations";
+import { annotationCompositionPlan, annotationElements, currentAnnotationVersion, createAnnotationVersion, drawAnnotation, renderAnnotatedImage } from "../utils/canvas-image-annotations";
 
 export function CanvasImageAnnotationDialog({ open, nodeId, source, document, onClose, onSave }: {
     open: boolean;
@@ -17,7 +17,10 @@ export function CanvasImageAnnotationDialog({ open, nodeId, source, document, on
     source: string;
     document: CanvasAnnotationDocument;
     onClose: () => void;
-    onSave: (blob: Blob, width: number, height: number, next: CanvasAnnotationDocument) => Promise<void>;
+    onSave: (blob: Blob | null, width: number, height: number, next: CanvasAnnotationDocument) => Promise<void>;
+    onSaving: () => void;
+    onSaveFailed: (error: string) => void;
+    onReady: () => void;
 }) {
     const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -106,15 +109,23 @@ export function CanvasImageAnnotationDialog({ open, nodeId, source, document, on
         try {
             const change = createAnnotationVersion(document, activeIds, added, restoredFrom);
             if (!change) { message.info("没有新的标注变更"); return; }
-            const elements = annotationElements(change.document, change.version);
-            const rendered = await renderAnnotatedImage(document.source.content || source, elements);
-            await onSave(rendered.blob, rendered.width, rendered.height, change.document);
+            onSaving();
+            const composition = annotationCompositionPlan(change.document, change.version);
+            if (!composition.useOriginal) {
+                const rendered = await renderAnnotatedImage(source, composition.elements);
+                await onSave(rendered.blob, rendered.width, rendered.height, change.document);
+            } else {
+                await onSave(null, dimensions.width, dimensions.height, change.document);
+            }
             setDraft([]);
             setEnabled([]);
+            onReady();
             message.success("标注已保存");
             onClose();
         } catch (error) {
-            message.error(error instanceof Error ? `标注保存失败：${error.message}` : "标注保存失败");
+            const details = error instanceof Error ? error.message : "标注保存失败";
+            onSaveFailed(details);
+            message.error(`标注保存失败：${details}`);
         } finally {
             setSaving(false);
         }
@@ -125,7 +136,7 @@ export function CanvasImageAnnotationDialog({ open, nodeId, source, document, on
         const withoutRemoved = baseIds.filter((id) => !removed.includes(id));
         void saveCollection(withoutRemoved, draft, targetVersionId === document.currentVersionId ? undefined : targetVersionId);
     };
-    const cancel = () => { if (!saving) onClose(); };
+    const cancel = () => { if (!saving) { onReady(); onClose(); } };
     return <Modal className="canvas-glass-modal" title="图片标注" open={open} centered width={1080} footer={null} closable={!saving} maskClosable={!saving} keyboard={!saving} onCancel={cancel} destroyOnHidden>
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_290px]" style={{ color: theme.node.text }}>
             <div className="flex min-h-[320px] items-center justify-center overflow-auto rounded-xl border p-3" style={{ background: theme.node.fill, borderColor: theme.node.stroke }}>

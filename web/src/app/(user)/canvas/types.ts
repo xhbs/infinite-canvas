@@ -91,7 +91,7 @@ export type CanvasAnnotationVersion = {
 };
 
 export type CanvasAnnotationDocument = {
-    source: { content: string; storageKey?: string; mimeType?: string };
+    source: { content: string; storageKey?: string; mimeType?: string; width?: number; height?: number; bytes?: number };
     batches: CanvasAnnotationBatch[];
     versions: CanvasAnnotationVersion[];
     currentVersionId: string;
@@ -160,6 +160,8 @@ export type CanvasNodeMetadata = {
     storageKey?: string;
     annotationDocument?: CanvasAnnotationDocument;
     annotations?: CanvasDraftElement[];
+    annotationStatus?: "ready" | "processing" | "error";
+    annotationError?: string;
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
@@ -256,6 +258,7 @@ export type CanvasAssistantReference = {
     url?: string;
     storageKey?: string;
     mimeType?: string;
+    annotationStatus?: "ready" | "processing" | "error";
     text?: string;
 };
 

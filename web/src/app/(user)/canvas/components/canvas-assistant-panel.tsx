@@ -38,6 +38,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchSystemAgentSkillFile } from "@/services/api/agent-skills";
 import { imageToDataUrl } from "@/services/image-storage";
+import { assertCanvasImageAnnotationReady } from "@/services/canvas-image-annotation-guard";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -478,14 +479,12 @@ export function CanvasAssistantPanel({
         try {
             const modelReferences = await Promise.all(
                 references.map(async (reference) => {
+                    assertCanvasImageAnnotationReady(reference);
                     if (!reference.dataUrl) return reference;
-                    try {
-                        return { ...reference, dataUrl: await imageToDataUrl(reference) };
-                    } catch {
-                        return reference;
-                    }
+                    return { ...reference, dataUrl: await imageToDataUrl(reference) };
                 }),
             );
+            assertCanvasImageAnnotationsReady(references);
             const run = mode === "codex" ? (input: Parameters<typeof runCanvasAgent>[0]) => codex.run({
                 ...input, threadId: session.codexThreadId, serviceId: session.codexServiceId, model: codexModel?.model, effort: codexEffort,
                 skillsSelected: input.skillsSelected || skillOverride !== undefined,
