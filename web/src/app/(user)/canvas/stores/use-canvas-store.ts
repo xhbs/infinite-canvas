@@ -47,6 +47,7 @@ type CanvasStore = {
     renameProject: (id: string, title: string) => void;
     deleteProjects: (ids: string[]) => void;
     updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "agentConfig" | "autoTitlePending" | "backgroundMode" | "showImageInfo" | "viewport" | "sidePanel" | "agentPanel" | "pendingAgentRequest">>) => void;
+    commitProject: (id: string, patch: Pick<CanvasProject, "nodes">) => Promise<void>;
     syncWithRemote: (token: string, syncEnabled: boolean) => Promise<void>;
     setSyncEnabled: (enabled: boolean) => void;
 };
@@ -382,6 +383,20 @@ export const useCanvasStore = create<CanvasStore>()(
                 if (patch.nodes !== project.nodes || patch.connections !== project.connections) {
                     projectSyncChannel?.postMessage(nextProject);
                 }
+            },
+            commitProject: async (id, patch) => {
+                const project = get().projects.find((item) => item.id === id);
+                if (!project) throw new Error("画布项目已关闭");
+                const nextProject = { ...project, ...patch, updatedAt: new Date().toISOString() };
+                const projects = get().projects.map((item) => item.id === id ? nextProject : item);
+                if (saveTimer) {
+                    clearTimeout(saveTimer);
+                    saveTimer = null;
+                }
+                await localForageStorage.setItem(CANVAS_STORE_KEY, JSON.stringify({ state: { projects: projects.map((item) => ({ ...item, chatSessions: [], activeChatId: null })) }, version: 0 }));
+                set({ projects });
+                queueProjectSave(nextProject);
+                projectSyncChannel?.postMessage(nextProject);
             },
             syncWithRemote: async (token, syncEnabled) => {
                 accountCanvasSyncEnabled = syncEnabled;

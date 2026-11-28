@@ -76,6 +76,27 @@ export type CanvasDraftDocument = {
     layers: CanvasDraftLayer[];
 };
 
+export type CanvasAnnotationBatch = {
+    id: string;
+    createdAt: string;
+    elements: CanvasDraftElement[];
+};
+
+export type CanvasAnnotationVersion = {
+    id: string;
+    createdAt: string;
+    activeBatchIds: string[];
+    summary: string;
+    restoredFrom?: string;
+};
+
+export type CanvasAnnotationDocument = {
+    source: { content: string; storageKey?: string; mimeType?: string };
+    batches: CanvasAnnotationBatch[];
+    versions: CanvasAnnotationVersion[];
+    currentVersionId: string;
+};
+
 export type CanvasNodeMetadata = {
     content?: string;
     groupId?: string;
@@ -137,6 +158,8 @@ export type CanvasNodeMetadata = {
     primaryImageId?: string;
     imageBatchExpanded?: boolean;
     storageKey?: string;
+    annotationDocument?: CanvasAnnotationDocument;
+    annotations?: CanvasDraftElement[];
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
