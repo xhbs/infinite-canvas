@@ -173,10 +173,10 @@ export function ImageSettingsTheme({ theme, children }: { theme: CanvasTheme; ch
     return (
         <ConfigProvider
             theme={{
-                token: { colorBgContainer: theme.toolbar.panel, colorBgElevated: theme.toolbar.panel, colorBorder: theme.node.stroke, colorPrimary: "#df6b48", colorText: theme.node.text, colorTextLightSolid: "#fffdf8" },
+                token: { colorBgContainer: theme.toolbar.panel, colorBgElevated: theme.toolbar.panel, colorBorder: theme.node.stroke, colorPrimary: theme.effects.blue, colorText: theme.node.text, colorTextLightSolid: "#fffdf8" },
                 components: {
                     Button: { defaultBg: theme.toolbar.panel, defaultBorderColor: theme.node.stroke, defaultColor: theme.node.text },
-                    Slider: { railBg: theme.node.stroke, railHoverBg: theme.node.stroke, trackBg: "#df6b48", trackHoverBg: "#e57a58", handleColor: "#df6b48", handleActiveColor: "#e57a58" },
+                    Slider: { railBg: theme.node.stroke, railHoverBg: theme.node.stroke, trackBg: theme.effects.blue, trackHoverBg: theme.effects.ice, handleColor: theme.effects.blue, handleActiveColor: theme.effects.ice },
                 },
             }}
         >

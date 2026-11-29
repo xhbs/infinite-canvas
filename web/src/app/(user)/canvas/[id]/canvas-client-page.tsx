@@ -5017,7 +5017,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     return (
         <main
             className="canvas-ui flex h-full min-h-0 overflow-hidden"
-            style={{ background: theme.canvas.background, color: theme.node.text }}
+            style={{ background: theme.canvas.background, color: theme.node.text, "--canvas-blue": theme.effects.blue, "--canvas-ice": theme.effects.ice, "--canvas-glint": theme.effects.glint } as React.CSSProperties}
             onPointerDownCapture={(event) => {
                 const panel = document.querySelector("[data-canvas-agent-panel]");
                 const selection = window.getSelection();
@@ -5294,6 +5294,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 <CanvasNodeHoverToolbar
                     node={isNodeDragging || nodeImageSettingsOpen ? null : toolbarNode}
                     viewport={viewport}
+                    viewportSize={size}
                     onKeep={keepNodeToolbar}
                     onLeave={hideNodeToolbar}
                     onInfo={(node) => setInfoNodeId(node.id)}

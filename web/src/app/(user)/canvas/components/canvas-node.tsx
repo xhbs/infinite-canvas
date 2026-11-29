@@ -20,7 +20,7 @@ import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
-const selectionBlue = "var(--brand-accent)";
+const selectionBlue = "var(--canvas-blue)";
 const CanvasPanoramaViewer = dynamic(() => import("./canvas-panorama-viewer"), { ssr: false, loading: () => null });
 
 type CanvasNodeProps = {
@@ -383,7 +383,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             ) : null}
 
             <div
-                data-running={data.metadata?.status === "running" || data.metadata?.status === "stopping" ? "true" : undefined}
+                data-running={data.metadata?.status === "loading" || data.metadata?.status === "stopping" ? "true" : undefined}
                 className={`canvas-node-frame ${isSelected ? "canvas-node-frame-selected" : ""} relative h-full w-full overflow-visible border ${isGroup ? "rounded-xl" : "rounded-3xl border-2"}`}
                 style={{
                     background: isGroup ? theme.node.panel : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
@@ -419,6 +419,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     setIsEditingContent(true);
                 }}
             >
+                <span className="canvas-node-rim" aria-hidden="true" />
                 <div
                     className={`relative flex h-full w-full items-center justify-center rounded-[inherit] ${isBatchRoot ? "overflow-visible" : "overflow-hidden"}`}
                     style={

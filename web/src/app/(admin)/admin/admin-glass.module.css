@@ -20,7 +20,7 @@
     flex: 0 0 auto;
     border-radius: 9px;
     background: var(--brand-accent) !important;
-    box-shadow: 0 6px 18px rgb(223 107 72 / 20%);
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--brand-accent) 20%, transparent);
 }
 
 .menu {

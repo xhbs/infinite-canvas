@@ -14,7 +14,7 @@
     position: absolute;
     width: max(64%, 26rem);
     height: 64%;
-    background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--tint) 21%, transparent), color-mix(in srgb, var(--tint) 9%, transparent) 52%, transparent);
+    background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--tint) 9%, transparent), color-mix(in srgb, var(--tint) 4%, transparent) 52%, transparent);
 }
 
 .lightfield::before { --tint: var(--brand-accent); top: 4%; left: -12%; rotate: -16deg; }
@@ -24,7 +24,7 @@
     position: absolute;
     inset: 0;
     pointer-events: none;
-    background: radial-gradient(640px circle at var(--mx, 50%) var(--my, 32%), color-mix(in srgb, var(--brand-accent) 13%, transparent), transparent 65%);
+    background: radial-gradient(640px circle at var(--mx, 50%) var(--my, 32%), color-mix(in srgb, var(--brand-accent) 6%, transparent), transparent 65%);
     transition: opacity 320ms ease;
 }
 
@@ -34,10 +34,6 @@
     border-radius: inherit;
     pointer-events: none;
     background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand-accent) 54%, transparent), transparent) center top / 86% 1px no-repeat;
-}
-
-.chipRow {
-    animation: arrive 680ms cubic-bezier(.22,.8,.32,1) 340ms backwards;
 }
 
 .badgeDot {
@@ -65,6 +61,12 @@
 
 .composerPulse:focus-within {
     filter: drop-shadow(0 16px 40px color-mix(in srgb, var(--brand-accent) 14%, transparent));
+    animation: composer-focus-bloom 3.8s ease-in-out infinite;
+}
+
+@keyframes composer-focus-bloom {
+    0%, 100% { filter: drop-shadow(0 12px 30px color-mix(in srgb, var(--brand-accent) 11%, transparent)); }
+    50% { filter: drop-shadow(0 20px 48px color-mix(in srgb, var(--brand-accent) 24%, transparent)); }
 }
 
 @keyframes badgePulse {
@@ -116,17 +118,32 @@
             background: radial-gradient(ellipse closest-side at 70% 50%, var(--home-glint), transparent 76%), radial-gradient(ellipse closest-side, var(--brand-accent) 28%, transparent);
             offset-path: border-box;
             offset-anchor: 70% 50%;
-            animation: trace 7.5s linear -1.4s infinite;
+            animation: none;
+            opacity: 0;
+            transition: opacity 260ms ease;
+        }
+
+        .composerPulse:focus-within [data-home-rim]::after {
+            animation: trace 5.8s linear infinite;
+            opacity: 1;
         }
     }
+
+    .chipRow > :nth-child(1) { animation: chip-arrive 520ms cubic-bezier(.22,.8,.32,1) 300ms backwards; }
+    .chipRow > :nth-child(2) { animation: chip-arrive 560ms cubic-bezier(.22,.8,.32,1) 360ms backwards; }
+    .chipRow > :nth-child(3) { animation: chip-arrive 600ms cubic-bezier(.22,.8,.32,1) 420ms backwards; }
+    .chipRow > :nth-child(4) { animation: chip-arrive 640ms cubic-bezier(.22,.8,.32,1) 480ms backwards; }
 }
 
 @media (prefers-reduced-motion: reduce) {
     .chipRow,
+    .chipRow > *,
     .flowLine,
-    .badgeDot::after {
+    .badgeDot::after,
+    .composerPulse:focus-within {
         animation: none !important;
     }
+    .composerPulse:focus-within [data-home-rim]::after { animation: none !important; opacity: 0 !important; }
 }
 
 @keyframes drift {
@@ -138,5 +155,11 @@
 
 @keyframes arrive {
     from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+}
+
+@keyframes chip-arrive {
+    from { opacity: 0; transform: translateY(10px) scale(.94); }
+    72% { opacity: 1; transform: translateY(-2px) scale(1.015); }
     to { opacity: 1; transform: none; }
 }
