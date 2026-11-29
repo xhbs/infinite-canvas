@@ -64,7 +64,7 @@ export function AppTopNav() {
                                                 "relative flex h-9 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm transition-colors",
                                                 active
                                                     ? "font-medium text-[var(--brand-accent)]"
-                                                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                                                : "app-top-nav-link hover:bg-accent/60",
                                             )}
                                         >
                                             {active ? (

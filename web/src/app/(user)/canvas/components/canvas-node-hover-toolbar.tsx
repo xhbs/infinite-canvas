@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Button, Modal, Segmented, Tooltip } from "antd";
 import { Download, Ellipsis, Eye, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Scissors, Settings2, TextWrap, Trash2, Upload, Video } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -22,6 +22,7 @@ const CanvasNodeLogs = dynamic(() => import("./canvas-node-logs").then((module) 
 type CanvasNodeHoverToolbarProps = {
     node: CanvasNodeData | null;
     viewport: ViewportTransform;
+    viewportSize: { width: number; height: number };
     onKeep: (nodeId: string) => void;
     onLeave: () => void;
     onInfo: (node: CanvasNodeData) => void;
@@ -63,6 +64,7 @@ type ToolbarTool = {
 export function CanvasNodeHoverToolbar({
     node,
     viewport,
+    viewportSize,
     onKeep,
     onLeave,
     onInfo,
@@ -91,6 +93,8 @@ export function CanvasNodeHoverToolbar({
     onDelete,
 }: CanvasNodeHoverToolbarProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 0 });
     const [quickToolsConfigs, setQuickToolsConfigs] = useState(() => ({
         [IMAGE_QUICK_TOOLS_STORAGE_KEY]: { ids: defaultImageQuickToolIds, showLabels: true },
         [PANORAMA_QUICK_TOOLS_STORAGE_KEY]: { ids: defaultPanoramaQuickToolIds, showLabels: true },
@@ -134,10 +138,26 @@ export function CanvasNodeHoverToolbar({
         setTextPreviewOpen(false);
     }, [node?.id]);
 
+    useLayoutEffect(() => {
+        const toolbar = toolbarRef.current;
+        if (!toolbar) return;
+        const measure = () => {
+            const width = toolbar.offsetWidth;
+            const height = toolbar.offsetHeight;
+            setToolbarSize((current) => current.width === width && current.height === height ? current : { width, height });
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(toolbar);
+        return () => observer.disconnect();
+    }, [node?.id]);
+
     if (!node) return null;
 
-    const left = viewport.x + (node.position.x + node.width / 2) * viewport.k;
-    const top = viewport.y + node.position.y * viewport.k - 14;
+    const anchorX = viewport.x + (node.position.x + node.width / 2) * viewport.k;
+    const left = Math.max(16 + toolbarSize.width / 2, Math.min(anchorX, viewportSize.width - 16 - toolbarSize.width / 2));
+    // 为 64px 顶栏及底部工具栏留出空间，缩放和平移时保持操作可见。
+    const top = Math.max(72 + toolbarSize.height, Math.min(viewport.y + node.position.y * viewport.k - 14, viewportSize.height - 96));
     const isImage = isCanvasImageNodeType(node.type);
     const isVideo = node.type === CanvasNodeType.Video;
     const isAudio = node.type === CanvasNodeType.Audio;
@@ -238,8 +258,9 @@ export function CanvasNodeHoverToolbar({
     return (
         <>
             <div
-                className="canvas-glass-surface-strong fx-popover-in absolute z-[70] flex w-max flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-1.5 overflow-visible rounded-xl border px-2 py-0.5 text-[13px]"
-                style={{ left, top, maxWidth: "min(800px, calc(100% - 32px))", color: theme.node.text }}
+                ref={toolbarRef}
+                className="canvas-glass-surface-strong canvas-node-surface canvas-node-toolbar fx-popover-in thin-scrollbar absolute z-[70] flex w-max flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-1.5 overflow-auto rounded-xl border px-2 py-0.5 text-[13px]"
+                style={{ left, top, maxWidth: "min(800px, calc(100% - 32px))", maxHeight: "calc(100% - 168px)", color: theme.node.text }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
                     if (!imageToolSettingsOpen) onLeave();
@@ -247,6 +268,7 @@ export function CanvasNodeHoverToolbar({
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
             >
+                <span className="canvas-node-rim" aria-hidden="true" />
                 <ToolbarAction id="rename" title="重命名节点" label="重命名" icon={<Pencil className="size-4" />} onClick={() => onRename(node.id)} showLabel={showImageToolLabels} />
                 {toolbarTools.map((tool) => (
                     <ToolbarAction key={tool.id} {...tool} showLabel={showImageToolLabels} />
@@ -381,7 +403,7 @@ function ToolbarAction({ title, label, icon, onClick, showLabel, active = false,
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     return (
         <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color={theme.node.panel}>
-            <button type="button" className={`group relative flex h-12 items-center whitespace-nowrap ${danger ? "text-[var(--destructive)]" : ""}`} onClick={onClick} aria-label={title}>
+            <button type="button" data-danger={danger || undefined} className={`group relative flex h-12 items-center whitespace-nowrap ${danger ? "text-[var(--destructive)]" : ""}`} onClick={onClick} aria-label={title}>
                 <span className={`canvas-glass-action flex h-8 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition ${active ? "[background:var(--brand-accent-soft)] [color:var(--brand-accent)]" : ""}`}>
                     {icon}
                     {hasText ? <span>{label}</span> : null}

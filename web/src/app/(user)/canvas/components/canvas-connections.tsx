@@ -1,7 +1,5 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
 
-import { canvasThemes } from "@/lib/canvas-theme";
-import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasConnection, CanvasNodeData, ConnectionHandle, Position } from "../types";
 
 export function ConnectionPath({
@@ -19,7 +17,6 @@ export function ConnectionPath({
     onSelect: () => void;
     onContextMenu?: (event: ReactMouseEvent<SVGPathElement>) => void;
 }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const startX = from.position.x + from.width;
     const startY = from.position.y + from.height / 2;
     const endX = to.position.x;
@@ -51,13 +48,13 @@ export function ConnectionPath({
             <path
                 className="canvas-conn-base"
                 d={pathD}
-                stroke={active ? "var(--brand-accent)" : "color-mix(in srgb, var(--brand-accent) 44%, var(--muted-foreground))"}
+                stroke={active ? "var(--canvas-blue)" : "color-mix(in srgb, var(--canvas-blue) 48%, var(--muted-foreground))"}
                 strokeWidth={active ? 2.8 : 1.75}
                 strokeOpacity={active ? 0.96 : 0.76}
                 fill="none"
                 vectorEffect="non-scaling-stroke"
                 style={{
-                    filter: active ? "drop-shadow(0 0 8px color-mix(in srgb, var(--brand-accent) 55%, transparent))" : undefined,
+                    filter: active ? "drop-shadow(0 0 10px color-mix(in srgb, var(--canvas-blue) 62%, transparent))" : "drop-shadow(0 0 4px color-mix(in srgb, var(--canvas-blue) 30%, transparent))",
                     pointerEvents: "none",
                 }}
             />
@@ -65,8 +62,8 @@ export function ConnectionPath({
                 <path
                     className="canvas-conn-flow"
                     d={pathD}
-                    stroke="var(--glass-glint)"
-                    strokeWidth={2}
+                    stroke="var(--canvas-glint)"
+                    strokeWidth={2.2}
                     strokeDasharray="6 18"
                     strokeLinecap="round"
                     fill="none"
@@ -74,15 +71,16 @@ export function ConnectionPath({
                     style={{
                         pointerEvents: "none",
                         animation: "fx-flow-dash 1.1s linear infinite",
+                        filter: "drop-shadow(0 0 5px var(--canvas-blue))",
                     }}
                 />
             ) : (
                 <path
                     className="canvas-conn-flow"
                     d={pathD}
-                    stroke="var(--brand-accent)"
+                    stroke="var(--canvas-ice)"
                     strokeWidth={1.5}
-                    strokeOpacity={0.52}
+                    strokeOpacity={0.68}
                     strokeDasharray="5 22"
                     strokeLinecap="round"
                     fill="none"
@@ -90,6 +88,7 @@ export function ConnectionPath({
                     style={{
                         pointerEvents: "none",
                         animation: "fx-flow-dash 2.2s linear infinite",
+                        filter: "drop-shadow(0 0 4px color-mix(in srgb, var(--canvas-blue) 72%, transparent))",
                     }}
                 />
             )}
@@ -98,7 +97,6 @@ export function ConnectionPath({
 }
 
 export function ActiveConnectionPath({ node, handle, mouseWorld, target }: { node?: CanvasNodeData; handle: ConnectionHandle; mouseWorld: Position; target?: CanvasNodeData }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     if (!node) return null;
 
     const startX = handle.handleType === "source" ? node.position.x + node.width : mouseWorld.x;
@@ -115,13 +113,13 @@ export function ActiveConnectionPath({ node, handle, mouseWorld, target }: { nod
     return (
         <path
             d={pathD}
-            stroke="var(--brand-accent)"
+            stroke="var(--canvas-ice)"
             strokeWidth="2.5"
             fill="none"
             strokeDasharray="6 6"
             strokeLinecap="round"
             style={{
-                filter: "drop-shadow(0 0 6px color-mix(in srgb, var(--brand-accent) 40%, transparent))",
+                filter: "drop-shadow(0 0 7px var(--canvas-blue))",
                 animation: "fx-flow-dash 0.8s linear infinite",
             }}
         />

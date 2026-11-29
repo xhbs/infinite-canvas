@@ -89,7 +89,7 @@ export function StyleSelector({ type, value, onChange, className, buttonClassNam
         >
             {editing ? <div className="p-5 sm:p-7">
                 <div className="mb-6 flex items-start gap-3">
-                    <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-500/10 text-amber-600"><Sparkles className="size-5" /></div>
+                    <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--brand-accent-soft)] text-[var(--brand-accent)]"><Sparkles className="size-5" /></div>
                     <div className="min-w-0 flex-1">
                         <div className="text-lg font-semibold tracking-tight">{editing.id ? "编辑风格" : "新建风格"}</div>
                         <p className="mt-1 text-sm text-muted-foreground">描述会在生成请求时附加，不会写入提示词输入框。</p>
@@ -115,9 +115,9 @@ export function StyleSelector({ type, value, onChange, className, buttonClassNam
                     <Button type="primary" loading={isSaving} onClick={() => void submitEdit()}>保存风格</Button>
                 </div>
             </div> : <div>
-                <div className="relative overflow-hidden border-b border-border bg-gradient-to-br from-amber-500/[.09] via-transparent to-transparent px-5 pb-5 pt-6 sm:px-7">
+                <div className="relative overflow-hidden border-b border-border bg-gradient-to-br from-[var(--brand-accent)]/[.09] via-transparent to-transparent px-5 pb-5 pt-6 sm:px-7">
                     <div className="relative flex items-start gap-3">
-                        <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-amber-500/10 text-amber-600"><Sparkles className="size-5" /></div>
+                        <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[var(--brand-accent-soft)] text-[var(--brand-accent)]"><Sparkles className="size-5" /></div>
                         <div className="min-w-0 flex-1">
                             <div className="text-xl font-semibold tracking-tight">风格库</div>
                             <p className="mt-1 text-sm text-muted-foreground">选择一套视觉语言，为后续生成定下基调。</p>
@@ -134,10 +134,10 @@ export function StyleSelector({ type, value, onChange, className, buttonClassNam
                     {isLoading ? <div className="grid h-36 place-items-center"><Spin /></div> : available.length ? <div className="grid gap-3 sm:grid-cols-2">
                         {available.map((style) => {
                             const active = style.id === value;
-                            return <article key={style.id} className={`group relative flex min-h-40 flex-col rounded-2xl border p-4 transition-all ${active ? "border-[var(--brand-accent)] bg-[var(--brand-accent-soft)] shadow-sm dark:border-amber-500/70 dark:bg-amber-500/[.06]" : "border-border bg-card hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-md"}`}>
-                                <button type="button" aria-label={`使用${style.name}`} className="absolute inset-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500" onClick={() => { onChange(active ? undefined : style); setOpen(false); }} />
+                            return <article key={style.id} className={`group relative flex min-h-40 flex-col rounded-2xl border p-4 transition-all ${active ? "border-[var(--brand-accent)] bg-[var(--brand-accent-soft)] shadow-sm" : "border-border bg-card hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-md"}`}>
+                                <button type="button" aria-label={`使用${style.name}`} className="absolute inset-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-accent)]" onClick={() => { onChange(active ? undefined : style); setOpen(false); }} />
                                 <div className="relative flex items-start gap-2">
-                                    <div className={`grid size-9 shrink-0 place-items-center rounded-xl ${active ? "bg-amber-500 text-white" : "bg-muted text-muted-foreground"}`}>{active ? <Check className="size-4" /> : <Sparkles className="size-4" />}</div>
+                                    <div className={`grid size-9 shrink-0 place-items-center rounded-xl ${active ? "bg-[var(--brand-accent)] text-white" : "bg-muted text-muted-foreground"}`}>{active ? <Check className="size-4" /> : <Sparkles className="size-4" />}</div>
                                     <div className="min-w-0 flex-1">
                                         <h3 className="truncate font-semibold">{style.name}</h3>
                                         <Tag className="mt-1 !mr-0 !rounded-full !px-2 !text-[10px]">{scopeLabel(style.appliesTo)}</Tag>
@@ -151,7 +151,7 @@ export function StyleSelector({ type, value, onChange, className, buttonClassNam
                                 </div>
                                 <p className="relative mt-3 line-clamp-3 flex-1 text-sm leading-relaxed text-muted-foreground">{style.prompt}</p>
                                 <div className="relative mt-3 flex items-center justify-between border-t border-border/70 pt-3 text-xs">
-                                    <span className={active ? "font-medium text-amber-700 dark:text-amber-300" : "text-muted-foreground"}>{active ? "正在使用" : "点击引用"}</span>
+                                    <span className={active ? "font-medium text-[var(--brand-accent)]" : "text-muted-foreground"}>{active ? "正在使用" : "点击引用"}</span>
                                     {!active ? <ChevronRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" /> : null}
                                 </div>
                             </article>;

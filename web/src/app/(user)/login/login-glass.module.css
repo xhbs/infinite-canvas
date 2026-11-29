@@ -53,7 +53,7 @@
     border: 1px solid var(--glass-highlight);
     border-radius: 16px;
     background: var(--brand-accent);
-    box-shadow: 0 10px 24px rgb(223 107 72 / 22%);
+    box-shadow: 0 10px 24px color-mix(in srgb, var(--brand-accent) 22%, transparent);
 }
 
 .brandCaption {

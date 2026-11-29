@@ -21,7 +21,7 @@
     left: -8%;
     width: max(56vw, 520px);
     height: max(52vh, 420px);
-    background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--brand-accent) 22%, transparent), color-mix(in srgb, var(--brand-accent) 7%, transparent) 55%, transparent);
+    background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--brand-accent) 9%, transparent), color-mix(in srgb, var(--brand-accent) 3%, transparent) 55%, transparent);
     animation: canvas-orb-drift-a 14s ease-in-out infinite alternate;
 }
 
@@ -30,7 +30,7 @@
     bottom: -14%;
     width: max(52vw, 480px);
     height: max(48vh, 380px);
-    background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--glass-glint) 18%, transparent), color-mix(in srgb, var(--chart-2) 7%, transparent) 56%, transparent);
+    background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--glass-glint) 12%, transparent), color-mix(in srgb, var(--chart-2) 3%, transparent) 56%, transparent);
     animation: canvas-orb-drift-b 18s ease-in-out infinite alternate;
 }
 
@@ -254,69 +254,179 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
 }
 
 .canvas-node-frame {
+    --rim-duration: 11s;
+    --rim-opacity: 0.64;
     box-shadow: var(--glass-shadow-soft), 0 0 0 1px color-mix(in srgb, var(--glass-highlight) 35%, transparent), inset 0 1px 0 var(--glass-highlight);
     backdrop-filter: blur(10px);
-    transition: border-color var(--motion-fast) ease, box-shadow var(--motion-base) ease, transform var(--motion-base) cubic-bezier(0.22, 1, 0.36, 1);
+    transition: border-color var(--motion-fast) ease, box-shadow var(--motion-base) ease;
     animation: canvas-node-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .canvas-node-frame:hover {
-    border-color: color-mix(in srgb, var(--brand-accent) 42%, var(--glass-border)) !important;
-    box-shadow: var(--glass-shadow), 0 0 24px color-mix(in srgb, var(--brand-accent) 16%, transparent), inset 0 1px 0 var(--glass-highlight);
+    --rim-opacity: 0.9;
+    border-color: color-mix(in srgb, var(--canvas-blue) 48%, var(--glass-border)) !important;
+    box-shadow: var(--glass-shadow), 0 0 18px color-mix(in srgb, var(--canvas-blue) 12%, transparent), inset 0 1px 0 var(--canvas-ice);
 }
 
 .canvas-conn-group .canvas-conn-base {
-    transition: stroke 200ms ease, stroke-width 200ms ease, stroke-opacity 200ms ease, filter 200ms ease;
+    transition: stroke 200ms ease, stroke-width 200ms ease, stroke-opacity 200ms ease, filter 240ms ease;
 }
 
 .canvas-conn-group:hover .canvas-conn-base {
-    stroke: var(--brand-accent) !important;
+    stroke: var(--canvas-blue) !important;
     stroke-opacity: 0.95 !important;
     stroke-width: 2.8 !important;
-    filter: drop-shadow(0 0 8px color-mix(in srgb, var(--brand-accent) 50%, transparent));
+    filter: drop-shadow(0 0 4px var(--canvas-ice)) drop-shadow(0 0 11px color-mix(in srgb, var(--canvas-blue) 72%, transparent));
 }
 
 .canvas-conn-group:hover .canvas-conn-flow {
-    stroke: var(--glass-glint) !important;
+    stroke: var(--canvas-glint) !important;
     stroke-opacity: 0.95 !important;
     animation-duration: 0.9s !important;
+    filter: drop-shadow(0 0 6px var(--canvas-ice)) drop-shadow(0 0 10px var(--canvas-blue));
 }
 
 .canvas-node-frame-selected {
+    --rim-duration: 4.8s;
+    --rim-opacity: 1;
+    --rim-width: clamp(2px, calc(2px * var(--canvas-inverse-scale, 1)), 5px);
+    border-color: color-mix(in srgb, var(--canvas-blue) 60%, transparent) !important;
     box-shadow:
         var(--glass-shadow),
-        0 0 0 2px color-mix(in srgb, var(--brand-accent) 26%, transparent),
-        0 0 28px color-mix(in srgb, var(--brand-accent) 18%, transparent),
-        inset 0 1px 0 var(--glass-highlight);
-    animation: canvas-selected-breathe 3.2s ease-in-out infinite;
+        0 0 0 1px color-mix(in srgb, var(--canvas-ice) 28%, transparent),
+        0 0 20px color-mix(in srgb, var(--canvas-blue) 16%, transparent),
+        inset 0 1px 0 var(--canvas-ice) !important;
 }
 
 .canvas-node-frame[data-running="true"] {
-    border-color: color-mix(in srgb, var(--brand-accent) 68%, var(--glass-border)) !important;
-    box-shadow:
-        var(--glass-shadow),
-        0 0 0 2px color-mix(in srgb, var(--brand-accent) 34%, transparent),
-        0 0 36px color-mix(in srgb, var(--brand-accent) 26%, transparent),
-        inset 0 1px 0 var(--glass-highlight);
-    animation: canvas-running-breathe 1.9s ease-in-out infinite;
+    --rim-duration: 2.8s;
+    --rim-opacity: 1;
+    border-color: color-mix(in srgb, var(--canvas-blue) 65%, var(--glass-border)) !important;
 }
 
-@keyframes canvas-running-breathe {
-    0%,
-    100% {
-        box-shadow:
-            var(--glass-shadow),
-            0 0 0 2px color-mix(in srgb, var(--brand-accent) 30%, transparent),
-            0 0 28px color-mix(in srgb, var(--brand-accent) 20%, transparent),
-            inset 0 1px 0 var(--glass-highlight);
+.canvas-node-rim {
+    position: absolute;
+    z-index: 4;
+    inset: -2px;
+    overflow: clip;
+    border-radius: inherit;
+    padding: var(--rim-width, clamp(1.5px, calc(1.5px * var(--canvas-inverse-scale, 1)), 4px));
+    pointer-events: none;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--canvas-ice) 40%, transparent), transparent 32% 65%, color-mix(in srgb, var(--canvas-blue) 28%, transparent));
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    opacity: var(--rim-opacity, 0.85);
+    transition: opacity 240ms ease;
+}
+
+.canvas-node-frame:not(.canvas-node-frame-selected):not([data-running="true"]) > .canvas-node-rim {
+    --rim-opacity: 0.48;
+    animation: canvas-resting-light 9.6s ease-in-out infinite;
+}
+
+.canvas-node-frame:not(.canvas-node-frame-selected):not([data-running="true"]) > .canvas-node-rim::after {
+    display: none;
+}
+
+.canvas-node-frame:not(.canvas-node-frame-selected):not([data-running="true"]):hover > .canvas-node-rim {
+    animation-play-state: paused;
+    --rim-opacity: 0.86;
+}
+
+@supports (offset-path: border-box) {
+    .canvas-node-rim::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: clamp(160px, 40%, 320px);
+        height: 100px;
+        background:
+            radial-gradient(ellipse closest-side at 74% 50%, var(--canvas-glint), var(--canvas-ice) 32%, transparent 78%),
+            radial-gradient(ellipse closest-side, var(--canvas-blue) 28%, transparent);
+        offset-path: border-box;
+        offset-anchor: 74% 50%;
+        animation: canvas-rim-trace var(--rim-duration, 7s) linear -1.6s infinite;
     }
-    50% {
-        box-shadow:
-            var(--glass-shadow),
-            0 0 0 4px color-mix(in srgb, var(--brand-accent) 52%, transparent),
-            0 0 46px color-mix(in srgb, var(--brand-accent) 36%, transparent),
-            inset 0 1px 0 var(--glass-highlight);
-    }
+}
+
+.node-element:nth-child(3n) { --rim-delay: -5s; }
+.node-element:nth-child(3n + 1) { --rim-delay: -8s; }
+.canvas-node-frame > .canvas-node-rim::after { animation-delay: var(--rim-delay, -2s); }
+
+@keyframes canvas-rim-trace { to { offset-distance: 100%; } }
+
+@keyframes canvas-resting-light {
+    0%, 100% { opacity: 0.32; }
+    48% { opacity: 0.72; }
+    62% { opacity: 0.58; }
+}
+
+.canvas-node-surface {
+    --rim-duration: 6.8s;
+    --rim-width: 1.5px;
+    border-color: color-mix(in srgb, var(--canvas-blue) 26%, var(--glass-border)) !important;
+    background:
+        radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--canvas-blue) 4%, transparent), transparent 65%),
+        linear-gradient(145deg, color-mix(in srgb, var(--canvas-glint) 5%, transparent), transparent 45%),
+        var(--glass-surface-strong) !important;
+    box-shadow: var(--glass-shadow), 0 0 24px color-mix(in srgb, var(--canvas-blue) 7%, transparent), inset 0 1px 0 color-mix(in srgb, var(--canvas-ice) 20%, transparent) !important;
+    transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.canvas-node-surface > .canvas-node-rim {
+    inset: 0;
+}
+
+.canvas-node-surface::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(112deg, transparent 32%, color-mix(in srgb, var(--canvas-ice) 7%, transparent) 48%, transparent 64%) 100% 0 / 260% 100%;
+    animation: canvas-surface-sheen 9s ease-in-out infinite;
+}
+
+.canvas-node-editor {
+    --rim-duration: 8s;
+    animation: canvas-editor-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.canvas-node-editor > .canvas-node-rim::after { animation-delay: -4s; }
+
+.canvas-node-editor:focus-within,
+.canvas-node-surface:hover {
+    border-color: color-mix(in srgb, var(--canvas-blue) 58%, var(--glass-border)) !important;
+    box-shadow: var(--glass-shadow), 0 0 24px color-mix(in srgb, var(--canvas-blue) 13%, transparent), inset 0 1px 0 color-mix(in srgb, var(--canvas-ice) 38%, transparent) !important;
+}
+
+.canvas-node-toolbar button:hover .canvas-glass-action {
+    background: color-mix(in srgb, var(--canvas-blue) 13%, transparent) !important;
+    color: color-mix(in srgb, var(--canvas-blue) 40%, var(--foreground)) !important;
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--canvas-ice) 20%, transparent);
+    transform: translateY(-1px);
+}
+
+.canvas-node-toolbar button:active .canvas-glass-action { transform: scale(0.96); }
+.canvas-node-toolbar button[data-danger]:hover .canvas-glass-action { color: var(--destructive) !important; }
+.canvas-node-editor [contenteditable] { caret-color: var(--canvas-blue); }
+.node-element:has(.canvas-node-frame-selected) .canvas-handle-dot {
+    border-color: var(--canvas-ice) !important;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--canvas-blue) 14%, transparent), 0 0 9px color-mix(in srgb, var(--canvas-blue) 30%, transparent);
+}
+.node-element:has(.canvas-node-frame-selected) .canvas-handle-group:hover .canvas-handle-dot { background: var(--canvas-blue) !important; }
+
+@keyframes canvas-surface-sheen {
+    0%, 15% { background-position: 100% 0; }
+    70%, 100% { background-position: 0 0; }
+}
+
+@keyframes canvas-editor-enter {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
 }
 
 .canvas-running-stage {
@@ -428,24 +538,6 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
     to {
         opacity: 1;
         transform: none;
-    }
-}
-
-@keyframes canvas-selected-breathe {
-    0%,
-    100% {
-        box-shadow:
-            var(--glass-shadow),
-            0 0 0 2px color-mix(in srgb, var(--brand-accent) 26%, transparent),
-            0 0 26px color-mix(in srgb, var(--brand-accent) 16%, transparent),
-            inset 0 1px 0 var(--glass-highlight);
-    }
-    50% {
-        box-shadow:
-            var(--glass-shadow),
-            0 0 0 3px color-mix(in srgb, var(--brand-accent) 38%, transparent),
-            0 0 34px color-mix(in srgb, var(--brand-accent) 24%, transparent),
-            inset 0 1px 0 var(--glass-highlight);
     }
 }
 
@@ -743,6 +835,8 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
 
 @media (prefers-reduced-motion: reduce) {
     .canvas-ui *,
+    .canvas-ui *::before,
+    .canvas-ui *::after,
     body:has(.canvas-ui) .ant-modal,
     body:has(.canvas-ui) .ant-modal *,
     .canvas-glass-modal,
@@ -756,5 +850,9 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
     .canvas-project-card {
         animation: none !important;
         animation-delay: 0ms !important;
+    }
+    .canvas-node-rim::after {
+        animation: none !important;
+        offset-distance: 18%;
     }
 }
