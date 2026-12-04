@@ -57,7 +57,7 @@ const emptySettings: AdminSettings = {
     },
     private: { channels: [], promptSync: { enabled: true, cron: "0 0 * * *" }, aiLog: { localDirectReportEnabled: false, cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } }, auth: { linuxDo: { clientId: "", clientSecret: "" } }, storage: { mode: "local_indexeddb", allowUserProvider: false, allowUserGlobalProvider: true, autoSyncAllAssets: false, providers: [], roundRobinCursor: 0, capacityCheck: { enabled: false, cron: "0 */6 * * *" }, capacityLimitBytes: 9 * 1024 * 1024 * 1024 } },
 };
-const emptyChannel: AdminModelChannel = { id: "", protocol: "openai", name: "", baseUrl: modelChannelDefaultBaseUrls.openai, apiKey: "", models: [], weight: 1, timeout: 600, enabled: true, remark: "" };
+const emptyChannel: AdminModelChannel = { id: "", protocol: "openai", name: "", baseUrl: modelChannelDefaultBaseUrls.openai, apiKey: "", models: [], disabledModels: [], weight: 1, timeout: 600, enabled: true, remark: "" };
 const emptyS3StorageProvider: AdminStorageProvider = { id: "", name: "", type: "s3", endpoint: "", region: "auto", bucket: "", bucketInHost: false, accessKeyId: "", secretAccessKey: "", publicBaseUrl: "", pathPrefix: "canvas", username: "", password: "", weight: 1, enabled: true, ownerUserId: "", capacityBytes: 0, capacityCheckedAt: "", capacityExceeded: false };
 const emptyWebDAVStorageProvider: AdminStorageProvider = { ...emptyS3StorageProvider, name: "", type: "webdav", region: "", allowPrivateNetwork: false };
 
@@ -257,7 +257,10 @@ export default function AdminSettingsPage() {
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
-        const channel = normalizeChannel(isWorkflowProtocol(values.protocol) ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values } : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation") });
+        const channelValues = isWorkflowProtocol(values.protocol)
+            ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values }
+            : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation") };
+        const channel = normalizeChannel({ ...channelValues, disabledModels: channelForm.getFieldValue("disabledModels") || [] });
         if (channel.protocol === "runninghub" && (!channel.baseUrl.trim() || (!channel.apiKey.trim() && editingChannelIndex === null))) {
             message.error("请填写 RunningHub Base URL 和积分 API Key");
             return;
@@ -288,8 +291,8 @@ export default function AdminSettingsPage() {
 
     const closeChannelModelSelector = () => setIsModelSelectorOpen(false);
 
-    const confirmChannelModelSelector = (models: string[], modelCapabilities: ModelCapabilities, parameterTranslation: string) => {
-        channelForm.setFieldsValue({ models, modelCapabilities, parameterTranslation });
+    const confirmChannelModelSelector = (models: string[], modelCapabilities: ModelCapabilities, parameterTranslation: string, disabledModels: string[]) => {
+        channelForm.setFieldsValue({ models, modelCapabilities, parameterTranslation, disabledModels });
         rememberModels(models);
         closeChannelModelSelector();
     };
@@ -1082,6 +1085,7 @@ export default function AdminSettingsPage() {
                         channel={channelForm.getFieldsValue(true)}
                         parameterTranslation={channelForm.getFieldValue("parameterTranslation") || ""}
                         models={channelForm.getFieldValue("models") || []}
+                        disabledModels={channelForm.getFieldValue("disabledModels") || []}
                         onCancel={closeChannelModelSelector}
                         onConfirm={confirmChannelModelSelector}
                         onFetchModels={fetchChannelModelList}
@@ -1268,13 +1272,15 @@ function newAdminStorageProvider(type: AdminStorageProvider["type"], providers: 
 }
 
 function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChannel {
+    const disabledModels = Array.isArray(item.disabledModels) ? item.disabledModels.filter(Boolean) : [];
     return {
         id: item.id || "",
         protocol: item.protocol || "openai",
         name: item.name || "",
         baseUrl: item.baseUrl || "",
         apiKey: item.apiKey || "",
-        models: item.models || [],
+        models: (item.models || []).filter((model) => !disabledModels.includes(model)),
+        disabledModels,
         modelCapabilities: item.modelCapabilities || {},
         parameterTranslation: item.parameterTranslation || "",
         uploadApiKey: item.uploadApiKey || "",

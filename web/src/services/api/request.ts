@@ -8,6 +8,13 @@ type ApiResponse<T> = {
     msg: string;
 };
 
+export class ApiError extends Error {
+    constructor(message: string, public status: number) {
+        super(message);
+        this.name = "ApiError";
+    }
+}
+
 export function compactApiParams(params: ApiParams) {
     return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== "" && value !== undefined && (!Array.isArray(value) || value.length > 0))) as ApiParams;
 }
@@ -74,7 +81,7 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DE
 
     const payload = result as ApiResponse<T>;
     if (response.status < 200 || response.status >= 300 || payload.code !== 0) {
-        throw new Error(payload.msg || "请求失败");
+        throw new ApiError(payload.msg || "请求失败", response.status);
     }
 
     return payload.data;

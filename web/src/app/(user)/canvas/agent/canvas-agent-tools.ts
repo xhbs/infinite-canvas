@@ -164,7 +164,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
         { title: STRING, content: STRING, sourceNodeIds: STRING_ARRAY },
         ["title", "content"],
     ),
-    defineTool("import_image_data", "将 MCP Agent 从本机读取的图片内容导入当前画布，仅保存到浏览器本地，不上传云端。", { fileName: STRING, mimeType: STRING, dataBase64: STRING }, ["fileName", "mimeType", "dataBase64"]),
+    defineTool("import_image_data", "将 MCP Agent 从本机读取的图片内容导入当前画布；登录并启用本机存储时保存到服务电脑，否则保存在浏览器，不上传外部云存储。", { fileName: STRING, mimeType: STRING, dataBase64: STRING }, ["fileName", "mimeType", "dataBase64"]),
     defineTool("update_text_node", "更新现有文本节点的标题或正文。", { nodeId: STRING, title: STRING, content: STRING }, ["nodeId"]),
     defineTool("update_node", "只更新现有节点标题；不允许任意字段覆盖。", { nodeId: STRING, title: STRING }, ["nodeId", "title"]),
     defineTool("delete_node", "按用户要求使用画布现有删除链路直接删除节点及关联连线，无需再次确认。", { nodeId: STRING }, ["nodeId"]),
@@ -181,7 +181,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
     }),
     defineTool(
         "generate_image",
-        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。可用 styleId 选择 get_generation_config 返回的图片适用风格。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片按数组顺序编号为图片1、图片2。",
+        "创建图片或 GIF 节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。可用 nodeType: gif 创建 GIF 节点，沿用图片模型并请求 GIF 输出。可用 styleId 选择 get_generation_config 返回的图片适用风格。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片按数组顺序编号为图片1、图片2。",
         {
             prompt: STRING,
             title: STRING,
@@ -189,6 +189,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             size: STRING,
             count: { type: "integer", minimum: 1, maximum: 15 },
             styleId: STRING,
+            nodeType: { type: "string", enum: ["image", "gif"] },
         },
         ["prompt", "sourceNodeIds"],
     ),
@@ -404,6 +405,8 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
         case "generate_image":
         case "edit_image": {
             const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
+            const nodeType = optionalString(input.nodeType);
+            if (nodeType && (actionName !== "generate_image" || nodeType !== "image" && nodeType !== "gif")) throw new Error("nodeType 仅支持 generate_image 的 image 或 gif");
             normalized = {
                 prompt: requiredString(input.prompt, "prompt"),
                 ...(sourceNodeIds ? { sourceNodeIds } : {}),
@@ -411,6 +414,7 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
                 ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
                 ...(boundedInteger(input.count, 1, 15) ? { count: boundedInteger(input.count, 1, 15) } : {}),
                 ...(optionalString(input.styleId) ? { styleId: optionalString(input.styleId) } : {}),
+                ...(nodeType ? { nodeType } : {}),
             };
             if (actionName === "edit_image" && sourceNodeIds && !sourceNodeIds.length) throw new Error("edit_image 缺少图片来源节点");
             break;

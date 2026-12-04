@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/tigerowo/infinite-canvas/model"
 	"github.com/tigerowo/infinite-canvas/service"
+	"gorm.io/gorm"
 )
 
 // StorageConfig 返回公开存储配置。
@@ -199,6 +201,12 @@ func FileContent(w http.ResponseWriter, r *http.Request, id string) {
 	defer download.Stream.Close()
 	w.Header().Set("Content-Type", download.Object.MimeType)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if download.LocalFile != nil {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+		http.ServeContent(w, r, download.Object.ObjectKey, download.ModTime, download.LocalFile)
+		return
+	}
 	if download.AcceptRanges {
 		w.Header().Set("Accept-Ranges", "bytes")
 	}
@@ -217,6 +225,10 @@ func FileContent(w http.ResponseWriter, r *http.Request, id string) {
 // FileInfo 获取文件元数据。
 func FileInfo(w http.ResponseWriter, r *http.Request, id string) {
 	object, err := service.StorageObjectInfo(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithStatus(w, http.StatusNotFound, "文件不存在")
+		return
+	}
 	if err != nil {
 		FailError(w, err)
 		return

@@ -149,15 +149,15 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 
 ### storage_objects
 
-S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表或生成记录。
+本机磁盘、S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表或生成记录。本机文件保存在 `LOCAL_STORAGE_DIR`（默认 `data/storages/assets`），无需新增数据表。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | string | 文件 ID，前端存储 key 使用 `server:<id>` |
-| `provider_id` | string | 创建文件时使用的 S3/R2 或 WebDAV Provider ID |
-| `bucket` | string | S3/R2 Bucket；WebDAV 为空 |
-| `object_key` | string | Provider 内相对对象路径 |
-| `public_url` | string | S3/R2 可选公开地址；WebDAV 为空并通过 `/api/files/:id/content` 读取 |
+| `provider_id` | string | 创建文件时使用的 Provider ID；本机固定为 `builtin-local` |
+| `bucket` | string | S3/R2 Bucket；本机和 WebDAV 为空 |
+| `object_key` | string | Provider 内相对对象路径；本机仅使用服务器生成的 UUID 文件名 |
+| `public_url` | string | S3/R2 可选公开地址；本机和 WebDAV 为空并通过 `/api/files/:id/content` 读取 |
 | `mime_type` | string | 媒体 MIME 类型 |
 | `bytes` | number | 文件字节数 |
 | `width` | number | 预留字段，当前上传链路未写入，默认 `0` |
@@ -421,7 +421,7 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 
 ### canvas_projects
 
-画布项目表。一条画布项目对应一行，完整项目 JSON 保存在 `project_data`，包含节点、连线、聊天会话、画布设置和视口；不拆节点表。
+画布项目表。一条画布项目对应一行，完整项目 JSON 保存在 `project_data`，包含节点、连线、画布设置和视口；不拆节点表。数据库是画布的唯一持久化来源，不再把项目写入浏览器或启动时合并浏览器副本。Agent 会话仍由独立会话存储处理。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -429,7 +429,7 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | `id` | string | 画布项目 ID |
 | `project_data` | text | 完整 `CanvasProject` JSON |
 | `created_at` | string | 项目创建时间 |
-| `updated_at` | string | 项目更新时间 |
+| `updated_at` | string | 服务器生成的项目更新时间，同时作为保存时的并发版本；更新必须匹配客户端读取到的版本 |
 | `deleted_at` | string | 软删除时间，空字符串表示未删除；超过 7 天由启动时和每天定时任务物理清理 |
 
 索引：`idx_canvas_projects_user_deleted_updated (user_id, deleted_at, updated_at)`、`idx_canvas_projects_deleted_at (deleted_at)`

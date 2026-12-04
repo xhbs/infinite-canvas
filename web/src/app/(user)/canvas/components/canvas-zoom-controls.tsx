@@ -22,7 +22,7 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
     const activeStyle = { background: "var(--brand-accent-soft)", color: "var(--brand-accent)" };
 
     return (
-        <div className="absolute bottom-5 left-5 z-50" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+        <div className="canvas-zoom-controls absolute bottom-5 left-5 z-50" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
             <div className="canvas-glass-surface flex h-14 items-center gap-1 rounded-xl border px-2" style={dockStyle}>
                 <Tooltip title={isMiniMapOpen ? "关闭小地图" : "打开小地图"}>
                     <Button
@@ -59,6 +59,8 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
             </div>
             <Modal className="canvas-glass-modal" title="快捷键" open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>
                 <div className="space-y-3 border-t pt-4 text-sm" style={{ borderColor: theme.node.stroke }}>
+                    <Shortcut label="单指拖动空白处" value="移动画布" />
+                    <Shortcut label="双指捏合 / 拖动" value="缩放 / 移动画布" />
                     <Shortcut label="Space + 拖动" value="临时反转选择/移动工具" />
                     <Shortcut label="滚轮" value="缩放画布" />
                     <Shortcut label="拖动" value="使用当前工具操作画布" />

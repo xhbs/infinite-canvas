@@ -11,6 +11,7 @@ export type ViewportTransform = {
 
 export enum CanvasNodeType {
     Image = "image",
+    Gif = "gif",
     Panorama = "panorama",
     Text = "text",
     Config = "config",
@@ -37,13 +38,20 @@ export type CanvasDraftPoint = { x: number; y: number };
 
 export type CanvasDraftElement = {
     id: string;
-    type: "pencil" | "marker" | "eraser" | "line" | "arrow" | "rectangle" | "ellipse" | "text";
+    type: "pencil" | "marker" | "eraser" | "line" | "arrow" | "rectangle" | "ellipse" | "text" | "camera" | "character";
     x: number;
     y: number;
     endX?: number;
     endY?: number;
     points?: CanvasDraftPoint[];
     text?: string;
+    fontSize?: number;
+    fontWeight?: 400 | 700;
+    italic?: boolean;
+    textAlign?: "left" | "center" | "right";
+    textWidth?: number;
+    subjectSize?: number;
+    subjectNumber?: number;
     color: string;
     size: number;
     opacity: number;
@@ -75,6 +83,33 @@ export type CanvasDraftDocument = {
     completed: boolean;
     layers: CanvasDraftLayer[];
 };
+
+export type CanvasAnnotationBatch = {
+    id: string;
+    createdAt: string;
+    elements: CanvasDraftElement[];
+    name?: string;
+    visible?: boolean;
+    locked?: boolean;
+    image?: CanvasDraftImageLayer;
+};
+
+export type CanvasAnnotationVersion = {
+    id: string;
+    createdAt: string;
+    activeBatchIds: string[];
+    summary: string;
+    restoredFrom?: string;
+};
+
+export type CanvasAnnotationDocument = {
+    source: { content: string; storageKey?: string; mimeType?: string; width?: number; height?: number; bytes?: number };
+    batches: CanvasAnnotationBatch[];
+    versions: CanvasAnnotationVersion[];
+    currentVersionId: string;
+};
+
+export type CanvasAnnotationImageSnapshot = { id: string; storageKey?: string; url?: string; mimeType: string; versionId?: string };
 
 export type CanvasNodeMetadata = {
     content?: string;
@@ -137,6 +172,13 @@ export type CanvasNodeMetadata = {
     primaryImageId?: string;
     imageBatchExpanded?: boolean;
     storageKey?: string;
+    annotationDocument?: CanvasAnnotationDocument;
+    annotations?: CanvasDraftElement[];
+    annotationImageSnapshots?: CanvasAnnotationImageSnapshot[];
+    annotationFirstFrameSnapshot?: CanvasAnnotationImageSnapshot;
+    annotationLastFrameSnapshot?: CanvasAnnotationImageSnapshot;
+    annotationStatus?: "ready" | "processing" | "error";
+    annotationError?: string;
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
@@ -233,6 +275,7 @@ export type CanvasAssistantReference = {
     url?: string;
     storageKey?: string;
     mimeType?: string;
+    annotationStatus?: "ready" | "processing" | "error";
     text?: string;
 };
 

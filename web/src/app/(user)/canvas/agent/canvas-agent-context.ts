@@ -4,6 +4,7 @@ import { isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
 import { supportsVideoAudioGeneration } from "@/lib/video-model-capabilities";
 import { type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasNodeData } from "../types";
+import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 
 export type CanvasAgentContextNode = {
     id: string;
@@ -194,6 +195,6 @@ function summarizeNode(node: CanvasNodeData): CanvasAgentContextNode {
 function mediaTaskId(node: CanvasNodeData) {
     if (node.type === CanvasNodeType.Video) return node.metadata?.videoTaskId || "";
     if (node.type === CanvasNodeType.Audio) return node.metadata?.audioTaskId || "";
-    if (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama) return node.metadata?.imageTaskId || "";
+    if (isCanvasImageNodeType(node.type)) return node.metadata?.imageTaskId || "";
     return "";
 }

@@ -533,6 +533,8 @@ func writeCanvasTaskMultipartFile(writer *multipart.Writer, field string, header
 
 func canvasTaskImageType(data []byte) (string, string) {
 	switch http.DetectContentType(data) {
+	case "image/gif":
+		return "image/gif", ".gif"
 	case "image/jpeg":
 		return "image/jpeg", ".jpg"
 	case "image/png":

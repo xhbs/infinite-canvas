@@ -8,12 +8,14 @@ import { App, Button } from "antd";
 import { Download, FileUp, Layers3, Plus } from "lucide-react";
 
 import { readZip } from "@/lib/zip";
-import { setMediaBlob } from "@/services/file-storage";
-import { setImageBlob } from "@/services/image-storage";
+import { LocalStorageSyncButton } from "@/components/assets/local-storage-sync-button";
+import { uploadLocalStorageFile } from "@/services/api/storage";
+import { replaceMediaReferences, type StoredMediaReference } from "@/lib/media-storage-references";
+import { useUserStore } from "@/stores/use-user-store";
 import { CanvasDeleteProjectsDialog } from "./components/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "./components/canvas-project-card";
 import type { CanvasExportFile } from "./export-types";
-import { useCanvasStore } from "./stores/use-canvas-store";
+import { saveCanvasProjectsNow, useCanvasStore } from "./stores/use-canvas-store";
 import { useCanvasUiStore } from "./stores/use-canvas-ui-store";
 import { exportCanvasProjects } from "./utils/canvas-export";
 
@@ -39,20 +41,24 @@ export default function CanvasPage() {
             const projectFile = zip.get("projects.json");
             if (!projectFile) throw new Error("missing projects.json");
             const data = JSON.parse(await projectFile.text()) as CanvasExportFile;
+            const token = useUserStore.getState().token;
+            const replacements = new Map<string, StoredMediaReference>();
             await Promise.all(
                 data.projects.flatMap((project) =>
                     project.files.map(async (item) => {
                         const blob = zip.get(item.path);
-                        if (!blob) return;
+                        if (!blob) throw new Error("压缩包缺少素材文件");
                         const typedBlob = blob.type ? blob : blob.slice(0, blob.size, item.mimeType);
-                        await (item.storageKey.startsWith("image:") ? setImageBlob(item.storageKey, typedBlob) : setMediaBlob(item.storageKey, typedBlob));
+                        replacements.set(item.storageKey, await uploadLocalStorageFile(token, typedBlob));
                     }),
                 ),
             );
-            data.projects.forEach((item) => importProject(item.project));
+            if (useUserStore.getState().token !== token) throw new Error("登录状态已变化");
+            data.projects.forEach((item) => importProject(replaceMediaReferences(item.project, replacements)));
+            await saveCanvasProjectsNow(token);
             message.success(`已导入 ${data.projects.length} 个画布`);
-        } catch {
-            message.error("导入失败，请选择有效的画布压缩包");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "导入失败，请选择有效的画布压缩包");
         } finally {
             if (inputRef.current) inputRef.current.value = "";
         }
@@ -71,7 +77,8 @@ export default function CanvasPage() {
                         <h1 className="mt-2 text-3xl font-semibold">无限画布</h1>
                         <p className="mt-2 text-sm text-muted-foreground">{projects.length ? `把灵感、草稿和创作过程，收进每一张画布。 · ${projects.length} 个作品` : "从一张空白画布开始，收集灵感、绘制草稿、串起创作过程。"}</p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <LocalStorageSyncButton />
                         {selectedIds.length ? (
                             <>
                                 <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `无限画布-${selectedIds.length}个项目`)}>

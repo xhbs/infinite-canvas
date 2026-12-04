@@ -10,6 +10,7 @@ import {
     Copy,
     Cpu,
     Gauge,
+    Film,
     Group,
     Image as ImageIcon,
     ArrowLeftRight,
@@ -38,6 +39,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchSystemAgentSkillFile } from "@/services/api/agent-skills";
 import { imageToDataUrl } from "@/services/image-storage";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady } from "@/services/canvas-image-annotation-guard";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -67,6 +69,7 @@ const PANEL_MOTION_MS = 500;
 const PANEL_MOTION_SECONDS = PANEL_MOTION_MS / 1000;
 const ASSISTANT_NODE_TYPE_META = {
     [CanvasNodeType.Image]: { Icon: ImageIcon, label: "图片" },
+    [CanvasNodeType.Gif]: { Icon: Film, label: "GIF" },
     [CanvasNodeType.Panorama]: { Icon: ImageIcon, label: "全景图" },
     [CanvasNodeType.Video]: { Icon: Video, label: "视频" },
     [CanvasNodeType.Audio]: { Icon: Music2, label: "音频" },
@@ -192,7 +195,7 @@ export function CanvasAssistantPanel({
     const resolveReferences = useCallback((ids: string[]) => ids.flatMap((id) => {
         const node = nodeById.get(id);
         const resource = resourceReferenceById.get(id);
-        const reference = node && resource ? nodeToReference(node, resource) : null;
+        const reference = node && resource ? nodeToReference(node, resource, nodes) : null;
         return reference ? [reference] : [];
     }), [nodeById, resourceReferenceById]);
     const composerReferences = useMemo(() => resolveReferences(composerReferenceIds), [composerReferenceIds, resolveReferences]);
@@ -478,14 +481,17 @@ export function CanvasAssistantPanel({
         try {
             const modelReferences = await Promise.all(
                 references.map(async (reference) => {
+                    assertCanvasImageAnnotationReady(reference);
                     if (!reference.dataUrl) return reference;
-                    try {
-                        return { ...reference, dataUrl: await imageToDataUrl(reference) };
-                    } catch {
-                        return reference;
-                    }
+                    return { ...reference, dataUrl: await imageToDataUrl(reference) };
                 }),
             );
+            assertCanvasImageAnnotationsReady(references);
+            updateMessage(session.id, userMessage.id, {
+                references: modelReferences.map((reference) => reference.type.startsWith("image/") && reference.dataUrl.startsWith("data:")
+                    ? { ...reference, storageKey: undefined, url: undefined, annotationStatus: "ready" as const }
+                    : reference),
+            });
             const run = mode === "codex" ? (input: Parameters<typeof runCanvasAgent>[0]) => codex.run({
                 ...input, threadId: session.codexThreadId, serviceId: session.codexServiceId, model: codexModel?.model, effort: codexEffort,
                 skillsSelected: input.skillsSelected || skillOverride !== undefined,
@@ -978,8 +984,8 @@ function sameSkillSelections(left: CanvasAgentSkillSelection[] = [], right: Canv
     return left.length === right.length && left.every((skill, index) => skill.id === right[index]?.id && skill.source === right[index]?.source);
 }
 
-function nodeToReference(node: CanvasNodeData, resource: CanvasResourceReference): CanvasAssistantReference | null {
-    const content = assistantReferenceContentFromNode(node);
+function nodeToReference(node: CanvasNodeData, resource: CanvasResourceReference, nodes: CanvasNodeData[]): CanvasAssistantReference | null {
+    const content = assistantReferenceContentFromNode(node, nodes);
     return content ? { id: node.id, type: node.type, title: node.title, label: resource.label, ...content } : null;
 }
 

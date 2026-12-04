@@ -760,12 +760,15 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
 }
 
 .canvas-ui .canvas-toolbar-wrap {
-    left: var(--canvas-side-panel-width, 280px);
+    left: 300px;
+    right: 16px;
     transition: left 260ms cubic-bezier(0.22, 1, 0.36, 1), right 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .canvas-ui .canvas-toolbar-dock {
     position: relative;
+    touch-action: pan-x;
+    overscroll-behavior-x: contain;
     transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease, border-color 220ms ease;
 }
 
@@ -783,18 +786,29 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
     box-shadow: var(--glass-shadow), 0 0 24px color-mix(in srgb, var(--brand-accent) 8%, transparent), inset 0 1px 0 var(--glass-highlight) !important;
 }
 
-@media (max-width: 700px) {
+.canvas-node-frame,
+.canvas-node-frame > div,
+[data-canvas-drag-handle] {
+    touch-action: none;
+}
+
+@media (max-width: 1024px), (pointer: coarse) {
     .canvas-ui .canvas-side-panel-wrap {
         position: absolute;
         z-index: 60;
-        top: 0;
+        top: 64px;
         bottom: 0;
         left: 0;
+        height: calc(100% - 64px);
         max-width: 88vw;
     }
 
     .canvas-ui .canvas-side-panel-wrap > aside {
         max-width: 88vw;
+    }
+
+    .canvas-ui .canvas-side-panel-wrap button[aria-label="调整左侧面板宽度"] {
+        display: none;
     }
 
     .canvas-ui .canvas-agent-panel-wrap {
@@ -814,12 +828,33 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
 
     .canvas-ui .canvas-toolbar-wrap {
         right: 12px !important;
-        bottom: 84px !important;
+        bottom: calc(80px + env(safe-area-inset-bottom)) !important;
         left: 12px !important;
     }
 
     .canvas-ui .canvas-toolbar-dock {
         max-width: calc(100vw - 24px);
+    }
+
+    .canvas-ui .canvas-zoom-controls {
+        bottom: calc(12px + env(safe-area-inset-bottom));
+        left: 12px;
+    }
+
+    .canvas-ui .canvas-mini-map {
+        bottom: calc(148px + env(safe-area-inset-bottom));
+        left: 12px;
+    }
+
+    .canvas-ui .canvas-toolbar-dock button,
+    .canvas-ui .canvas-zoom-controls button,
+    .canvas-ui .canvas-topbar > div > button {
+        min-width: 40px;
+        min-height: 40px;
+    }
+
+    .canvas-topbar-actions > div {
+        flex-wrap: wrap;
     }
 
     .canvas-ui .canvas-topbar {

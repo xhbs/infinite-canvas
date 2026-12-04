@@ -258,7 +258,8 @@ export function AppConfigModal() {
             const updated = new Map(channels.map((channel, index) => [channel.id, results[index]] as const));
             updateLocalChannels(allChannels.map((channel) => {
                 const result = updated.get(channel.id);
-                return result?.status === "fulfilled" ? { ...channel, models: result.value } : channel;
+                const disabled = new Set(channel.disabledModels || []);
+                return result?.status === "fulfilled" ? { ...channel, models: result.value.filter((model) => !disabled.has(model)) } : channel;
             }));
             const failedCount = results.filter((result) => result.status === "rejected").length;
             if (failedCount) message.warning(`${failedCount} 个渠道拉取失败，已保留原有模型，可在“选择”中手动增加模型`);
@@ -320,7 +321,7 @@ export function AppConfigModal() {
 
     const closeLocalModelSelector = () => setModelSelectChannelId("");
 
-    const confirmLocalModelSelector = async (models: string[], modelCapabilities: ModelCapabilities, source: string) => {
+    const confirmLocalModelSelector = async (models: string[], modelCapabilities: ModelCapabilities, source: string, disabledModels: string[]) => {
         if (!modelSelectChannelId) return;
         const accountId = user?.id || "guest";
         if (parameterTranslation !== undefined && source !== parameterTranslation) {
@@ -330,7 +331,7 @@ export function AppConfigModal() {
             await useChannelTranslationStore.getState().save(accountId, modelSelectChannelId, source);
             if ((useUserStore.getState().user?.id || "guest") !== accountId) throw new Error("登录状态已变化");
         }
-        patchLocalChannel(modelSelectChannelId, { models, modelCapabilities });
+        patchLocalChannel(modelSelectChannelId, { models, modelCapabilities, disabledModels });
         closeLocalModelSelector();
     };
 
@@ -723,6 +724,7 @@ export function AppConfigModal() {
                     channel={modelSelectChannel}
                     parameterTranslation={parameterTranslation}
                     models={modelSelectChannel.models}
+                    disabledModels={modelSelectChannel.disabledModels}
                     onCancel={closeLocalModelSelector}
                     onConfirm={confirmLocalModelSelector}
                     onFetchModels={fetchLocalModelList}

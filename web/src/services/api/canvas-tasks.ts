@@ -9,21 +9,11 @@ export async function listCanvasProjects(token: string) {
 export async function saveCanvasProject(
     token: string,
     project: CanvasProject,
+    expectedUpdatedAt: string,
 ) {
     return apiPost<CanvasProject>(
         "/api/v1/canvas/projects",
-        { data: project },
-        token,
-    );
-}
-
-export async function syncCanvasProjects(
-    token: string,
-    projects: CanvasProject[],
-) {
-    return apiPost<CanvasProject[]>(
-        "/api/v1/canvas/projects/sync",
-        { projects },
+        { data: project, expectedUpdatedAt },
         token,
     );
 }
@@ -34,8 +24,7 @@ export async function stopCanvasTask(kind: "image" | "video" | "audio", id: stri
     return apiPost<{ stopped: boolean }>("/api/v1/canvas/tasks/stop", { kind, id, workflow, source }, token);
 }
 
-export async function deleteCanvasProjects(ids: string[]) {
-    const token = useUserStore.getState().token;
+export async function deleteCanvasProjects(ids: string[], token = useUserStore.getState().token) {
     const projectIds = Array.from(
         new Set(ids.map((id) => id.trim()).filter(Boolean)),
     );

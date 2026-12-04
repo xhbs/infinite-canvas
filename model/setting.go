@@ -11,25 +11,28 @@ const (
 
 	StorageProviderTypeS3     = "s3"
 	StorageProviderTypeWebDAV = "webdav"
+	StorageProviderTypeLocal  = "local"
+	StorageProviderIDLocal    = "builtin-local"
 )
 
 // ModelChannel 模型渠道配置。
 type ModelChannel struct {
-	ID           string          `json:"id"`
-	Protocol     string          `json:"protocol"`
-	Name         string          `json:"name"`
-	BaseURL      string          `json:"baseUrl"`
-	APIKey       string          `json:"apiKey"`
-	Models       []string        `json:"models"`
-	Weight       int             `json:"weight"`
-	Timeout      int             `json:"timeout"`
-	Enabled      bool            `json:"enabled"`
-	Remark       string          `json:"remark"`
-	UploadAPIKey string          `json:"uploadApiKey,omitempty"`
-	BridgeID     string          `json:"bridgeId,omitempty"`
-	ComfyURL     string          `json:"comfyUrl,omitempty"`
-	WorkflowDir  string          `json:"workflowDir,omitempty"`
-	Workflows    []WorkflowEntry `json:"workflows,omitempty"`
+	ID             string          `json:"id"`
+	Protocol       string          `json:"protocol"`
+	Name           string          `json:"name"`
+	BaseURL        string          `json:"baseUrl"`
+	APIKey         string          `json:"apiKey"`
+	Models         []string        `json:"models"`
+	DisabledModels []string        `json:"disabledModels,omitempty"`
+	Weight         int             `json:"weight"`
+	Timeout        int             `json:"timeout"`
+	Enabled        bool            `json:"enabled"`
+	Remark         string          `json:"remark"`
+	UploadAPIKey   string          `json:"uploadApiKey,omitempty"`
+	BridgeID       string          `json:"bridgeId,omitempty"`
+	ComfyURL       string          `json:"comfyUrl,omitempty"`
+	WorkflowDir    string          `json:"workflowDir,omitempty"`
+	Workflows      []WorkflowEntry `json:"workflows,omitempty"`
 
 	ModelCapabilities    map[string]string `json:"modelCapabilities,omitempty"`
 	ParameterTranslation string            `json:"parameterTranslation,omitempty"`

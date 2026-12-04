@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type 
 import { useParams } from "next/navigation";
 import { Empty, Input, Pagination, Select, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Brush, ChevronRight, Clapperboard, Eye, FileText, Group, Image as ImageIcon, Music2, Plus, Search, Settings2, Type, Video } from "lucide-react";
+import { BookOpen, Brush, ChevronRight, Clapperboard, Eye, FileText, Film, Group, Image as ImageIcon, Music2, Plus, Search, Settings2, Type, Video } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
@@ -47,6 +47,7 @@ type Props = {
 
 const NODE_TYPE_ICON = {
     [CanvasNodeType.Image]: ImageIcon,
+    [CanvasNodeType.Gif]: Film,
     [CanvasNodeType.Panorama]: ImageIcon,
     [CanvasNodeType.Video]: Video,
     [CanvasNodeType.Audio]: Music2,
@@ -59,6 +60,7 @@ const NODE_TYPE_ICON = {
 
 const NODE_TYPE_LABEL = {
     [CanvasNodeType.Image]: "图片",
+    [CanvasNodeType.Gif]: "GIF",
     [CanvasNodeType.Panorama]: "全景图",
     [CanvasNodeType.Video]: "视频",
     [CanvasNodeType.Audio]: "音频",
@@ -72,6 +74,7 @@ const NODE_TYPE_LABEL = {
 const NODE_FILTER_OPTIONS = [
     { label: "全部", value: "all" },
     { label: "图片", value: CanvasNodeType.Image },
+    { label: "GIF", value: CanvasNodeType.Gif },
     { label: "全景图", value: CanvasNodeType.Panorama },
     { label: "文本", value: CanvasNodeType.Text },
     { label: "配置", value: CanvasNodeType.Config },

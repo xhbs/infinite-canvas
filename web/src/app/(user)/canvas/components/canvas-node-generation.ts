@@ -4,6 +4,7 @@ import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, canvasImageAnnotationStatus } from "@/services/canvas-image-annotation-guard";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
 import { getGenerationResourceNodes, isCanvasImageReferenceNode } from "../utils/canvas-resource-references";
 
@@ -183,7 +184,7 @@ function buildCanvasVideoAdvancedContext(sourceNode: CanvasNodeData | undefined,
 }
 
 function inputToElementReference(input: NodeGenerationInput | undefined): VideoElementReference | null {
-    if (input?.image) return { id: input.nodeId, kind: "image", name: input.image.name, type: input.image.type, dataUrl: input.image.dataUrl, storageKey: input.image.storageKey };
+    if (input?.image) return { id: input.nodeId, kind: "image", name: input.image.name, type: input.image.type, dataUrl: input.image.dataUrl, storageKey: input.image.storageKey, annotationStatus: input.image.annotationStatus };
     if (input?.video) return { id: input.nodeId, kind: "video", name: input.video.name, type: input.video.type, url: input.video.url, storageKey: input.video.storageKey, bytes: input.video.bytes, width: input.video.width, height: input.video.height, durationMs: input.video.durationMs };
     if (input?.audio) return { id: input.nodeId, kind: "audio", name: input.audio.name, type: input.audio.type, url: input.audio.url, storageKey: input.audio.storageKey, durationMs: input.audio.durationMs };
     return null;
@@ -191,7 +192,7 @@ function inputToElementReference(input: NodeGenerationInput | undefined): VideoE
 
 export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
     return getGenerationResourceNodes(nodeId, nodes, connections).flatMap((node): NodeGenerationInput[] => {
-        const image = readReferenceImage(node);
+        const image = readReferenceImage(node, nodes);
         if (image) return [{ nodeId: node.id, type: "image" as const, title: node.title, image }];
         const video = readReferenceVideo(node);
         if (video) return [{ nodeId: node.id, type: "video" as const, title: node.title, video }];
@@ -217,6 +218,7 @@ export function buildNodeChatMessages(context: NodeGenerationContext): ChatCompl
 }
 
 export async function hydrateNodeGenerationContext(context: NodeGenerationContext) {
+    assertCanvasImageAnnotationsReady([...context.referenceImages, ...(context.firstFrame ? [context.firstFrame] : []), ...(context.lastFrame ? [context.lastFrame] : [])]);
     const hydrateImage = async (image: ReferenceImage) => {
         const url = image.url || (/^https?:\/\//i.test(image.dataUrl) ? image.dataUrl : undefined);
         return url ? { ...image, url } : { ...image, dataUrl: await imageToDataUrl(image) };
@@ -242,14 +244,27 @@ function generationLabel(type: NodeGenerationInput["type"], index: number) {
     return `文本${index + 1}`;
 }
 
-function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
-    if (!isCanvasImageReferenceNode(node) || !node.metadata?.content) return null;
+function readReferenceImage(node: CanvasNodeData, nodes: CanvasNodeData[]): ReferenceImage | null {
+    if (!isCanvasImageReferenceNode(node)) return null;
+    const imageNode = node.metadata?.isBatchRoot ? nodes.find((item) => item.id === node.metadata?.primaryImageId) || node : node;
+    if (!imageNode.metadata?.content) {
+        const status = canvasImageAnnotationStatus({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, annotationStatus: imageNode.metadata?.annotationStatus });
+        if (status || imageNode.metadata?.annotationStatus || imageNode.metadata?.annotationDocument || imageNode.metadata?.annotations?.length) {
+            assertCanvasImageAnnotationReady({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, annotationStatus: status || imageNode.metadata?.annotationStatus });
+            throw new Error("图片标注或图片资源尚未就绪，请等待保存完成");
+        }
+        return null;
+    }
+    const annotationStatus = canvasImageAnnotationStatus({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, dataUrl: imageNode.metadata.content, annotationStatus: imageNode.metadata?.annotationStatus }) || imageNode.metadata?.annotationStatus;
+    assertCanvasImageAnnotationReady({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, dataUrl: imageNode.metadata.content, annotationStatus });
     return {
         id: node.id,
-        name: `image-${node.id}.png`,
-        type: node.metadata.mimeType || "image/png",
-        dataUrl: node.metadata.content,
-        storageKey: node.metadata.storageKey,
+        name: `image-${imageNode.id}.png`,
+        type: imageNode.metadata?.mimeType || "image/png",
+        dataUrl: imageNode.metadata.content,
+        storageKey: imageNode.metadata?.storageKey,
+        annotationStatus,
+        annotationVersionId: imageNode.metadata?.annotationDocument?.currentVersionId,
     };
 }
 

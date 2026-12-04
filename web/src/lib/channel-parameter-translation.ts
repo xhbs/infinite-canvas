@@ -11,6 +11,7 @@ export const translationVariableGroups = {
         ["宽高比", "aspectRatio", "string", "当前图片比例"],
         ["图片质量", "quality", "string", "当前图片质量"],
         ["生成数量", "count", "number", "本次实际请求数量"],
+        ["输出格式", "outputFormat", "string", "图片节点为 GIF 节点时是 gif，否则为空字符串"],
         ["参考图片", "images", "string[]", "普通参考图片的可用地址"],
     ],
     video: [

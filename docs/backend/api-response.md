@@ -23,6 +23,21 @@ description: 业务接口统一响应结构与前端处理约定
 
 接口连接失败、服务不可达、返回体不是约定 JSON 时，前端按网络或接口异常处理。
 
+## 画布数据库读写
+
+- 画布需登录，`GET /api/v1/canvas/projects` 返回当前账号的数据库项目。浏览器仅缓存当前页面内存，不自动上传或合并旧浏览器项目。
+- `POST /api/v1/canvas/projects` 接收 `{ data: CanvasProject, expectedUpdatedAt: string }`。新建传空字符串；更新传上次读取/保存成功返回的 `updatedAt`。后端生成新的 `updatedAt`，并原子校验旧版本后写入。
+- 版本不符、记录已删除或旧客户端未提供版本时，返回 HTTP 409 和 `{ code: 1, data: null, msg }`，不会覆盖数据库。前端保留页面内尚未保存的修改，提示先导出或主动读取最新版本。
+- 删除通过 `POST /api/v1/canvas/projects/delete`，界面等服务器成功后移除项目。原 `/api/v1/canvas/projects/sync` 批量合并入口已移除。
+- 页面打开、重新聚焦和每 3 秒读取最新项目；有未保存修改的画布不被后台读取替换。网络失败显示重试入口，关闭页面时对未完成的保存提示确认。
+
+## 本机素材存储
+
+- `GET /api/storage/config` 在没有有效管理员外部存储时返回 `mode: "server_local"`、`autoSyncAllAssets: true`；已有 S3/WebDAV 使用 `server_sqlite_s3` 及其自动同步配置。全局和用户自定义存储权限沿用原开关。
+- 登录用户通过 `POST /api/v1/files` 的 multipart `file` 上传，未指定用户 provider 时使用管理员外部存储或内置本机目录。成功的 `data` 含 `storageKey: "server:<id>"`、`url`、`bytes`、`mimeType`；本机 `url` 为相对地址 `/api/files/<id>/content`，可在不同局域网访问地址使用。
+- `/api/files/<id>` 返回文件元数据，索引不存在时返回 HTTP 404 及非零业务 `code`，补传可据此重传已失效的上传回执；网络或服务错误不会当作文件丢失。`GET /api/files/<id>/content` 返回文件二进制。本机内容使用标准 HTTP Range 与条件请求，支持音视频分段读取；它不是业务 JSON 响应。内容链接沿用公开读取规则，删除需要登录及文件归属权限。
+- 画布项目和素材列表仍分别通过账号项目接口与 `/api/v1/user-data/assets` 保存。本机补传需等文件和这两类数据都保存成功；仅文件上传成功不代表跨设备同步完成。
+
 ## 节点请求日志
 
 - 登录账号使用 `POST /api/v1/ai-logs` 上报浏览器直连请求，`GET /api/v1/ai-logs?nodeId=...&page=1&pageSize=20` 查询当前用户对应节点的日志。后端代理请求和后台轮询直接在服务器记录。

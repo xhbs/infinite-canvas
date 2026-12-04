@@ -11,6 +11,7 @@ type CanvasNodeSpec = {
 
 export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.Image]: { width: 420, height: 236, title: "图片" },
+    [CanvasNodeType.Gif]: { width: 420, height: 236, title: "GIF" },
     [CanvasNodeType.Panorama]: { ...PANORAMA_NODE_SIZE, title: "全景图" },
     [CanvasNodeType.Text]: { width: 340, height: 240, title: "文本" },
     [CanvasNodeType.Config]: { width: 440, height: 240, title: "生成配置" },
@@ -24,6 +25,10 @@ export const NODE_DEFAULT_SIZE = {
 export const NODE_SPECS = {
     [CanvasNodeType.Image]: {
         ...NODE_DEFAULT_SIZE[CanvasNodeType.Image],
+        metadata: { content: "", status: "idle" },
+    },
+    [CanvasNodeType.Gif]: {
+        ...NODE_DEFAULT_SIZE[CanvasNodeType.Gif],
         metadata: { content: "", status: "idle" },
     },
     [CanvasNodeType.Panorama]: {

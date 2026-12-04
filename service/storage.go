@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -51,6 +52,8 @@ type DownloadedStorageObject struct {
 	ContentLength int64
 	ContentRange  string
 	AcceptRanges  bool
+	LocalFile     *os.File
+	ModTime       time.Time
 }
 
 type storageObjectStream struct {
@@ -96,7 +99,7 @@ func canUseGlobalStorage(ctx context.Context, storage model.PrivateStorageSettin
 	return user.Role == model.UserRoleAdmin || storage.AllowUserGlobalProvider
 }
 
-// HasActiveCloudStorage 判断当前请求是否有可用的云存储。
+// HasActiveCloudStorage 判断当前请求是否可用服务端或用户存储（包括内置本机存储）。
 func HasActiveCloudStorage(ctx context.Context) (bool, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
@@ -104,7 +107,7 @@ func HasActiveCloudStorage(ctx context.Context) (bool, error) {
 	}
 	settings = normalizeSettings(settings)
 	storage := normalizePrivateStorageSetting(settings.Private.Storage)
-	if canUseGlobalStorage(ctx, storage) && HasAdminStorageProvider(storage) {
+	if canUseGlobalStorage(ctx, storage) {
 		return true, nil
 	}
 	if storage.AllowUserProvider {
@@ -132,14 +135,14 @@ func PublicStorageConfig() (model.PublicStorageConfig, error) {
 	settings = normalizeSettings(settings)
 	storage := normalizePrivateStorageSetting(settings.Private.Storage)
 
-	mode := "local_indexeddb"
+	mode := "server_local"
+	autoSyncAllAssets := true
 	if HasAdminStorageProvider(storage) {
 		mode = "server_sqlite_s3"
-	} else if storage.AllowUserProvider {
-		mode = "hybrid"
+		autoSyncAllAssets = storage.AutoSyncAllAssets
 	}
 
-	return model.PublicStorageConfig{PublicStorageSetting: model.PublicStorageSetting{Mode: mode, AllowUserProvider: storage.AllowUserProvider, AllowUserGlobalProvider: storage.AllowUserGlobalProvider}, AutoSyncAllAssets: storage.AutoSyncAllAssets}, nil
+	return model.PublicStorageConfig{PublicStorageSetting: model.PublicStorageSetting{Mode: mode, AllowUserProvider: storage.AllowUserProvider, AllowUserGlobalProvider: storage.AllowUserGlobalProvider}, AutoSyncAllAssets: autoSyncAllAssets}, nil
 }
 
 // StorageObjectInfo 获取存储对象元数据。
@@ -261,18 +264,27 @@ func UploadStorageObjectWithProvider(ctx context.Context, filename string, conte
 	}
 	nowTime := time.Now()
 	objectKey := strings.Trim(strings.Trim(provider.PathPrefix, "/")+"/"+userID+"/"+nowTime.Format("2006/01/02")+"/"+objectID+ext, "/")
+	if provider.Type == model.StorageProviderTypeLocal {
+		objectKey = objectID
+	}
 	sum := sha256.Sum256(data)
 	payloadHash := hex.EncodeToString(sum[:])
-	if err := putStorageObject(provider, objectKey, contentType, data, payloadHash); err != nil {
-		return UploadedStorageObject{}, err
-	}
 	publicURL := objectURL(provider, objectKey)
 	object := model.StorageObject{
 		ID: objectID, ProviderID: provider.ID, Bucket: provider.Bucket, ObjectKey: objectKey, PublicURL: publicURL,
 		MimeType: contentType, Bytes: int64(len(data)), SHA256: payloadHash, CreatedBy: userID, CreatedAt: now(),
 	}
-	if _, err := repository.SaveStorageObject(object); err != nil {
-		return UploadedStorageObject{}, err
+	if provider.Type == model.StorageProviderTypeLocal {
+		if err := saveLocalStorageObject(object, data); err != nil {
+			return UploadedStorageObject{}, err
+		}
+	} else {
+		if err := putStorageObject(provider, objectKey, contentType, data, payloadHash); err != nil {
+			return UploadedStorageObject{}, err
+		}
+		if _, err := repository.SaveStorageObject(object); err != nil {
+			return UploadedStorageObject{}, err
+		}
 	}
 	url := "/api/files/" + objectID + "/content"
 	if publicURL != "" {
@@ -339,6 +351,16 @@ func DeleteStorageObject(ctx context.Context, id string, providerInput *StorageO
 	}
 	if user, ok := UserFromContext(ctx); ok && object.CreatedBy != "" && object.CreatedBy != user.ID {
 		return errors.New("无权删除该对象")
+	}
+	if object.ProviderID == model.StorageProviderIDLocal {
+		user, ok := UserFromContext(ctx)
+		if !ok || user.ID == "" || user.Role == model.UserRoleGuest || object.CreatedBy != user.ID {
+			return errors.New("无权删除该对象")
+		}
+		if err := deleteLocalStorageObject(object.ObjectKey); err != nil {
+			return err
+		}
+		return repository.DeleteStorageObjectRecord(id)
 	}
 	settings, err := repository.GetSettings()
 	if err != nil {
@@ -512,6 +534,9 @@ func DownloadStorageObject(id string, rangeHeader string) (DownloadedStorageObje
 	if err != nil {
 		return DownloadedStorageObject{}, err
 	}
+	if object.ProviderID == model.StorageProviderIDLocal {
+		return downloadLocalStorageObject(object)
+	}
 
 	providers := []model.StorageProvider{}
 	if object.CreatedBy != "" && object.CreatedBy != "anonymous" {
@@ -633,7 +658,7 @@ func selectStorageProvider(storage model.PrivateStorageSetting) (model.StoragePr
 		}
 	}
 	if len(candidates) == 0 {
-		return model.StorageProvider{}, errors.New("没有可用对象存储配置")
+		return model.StorageProvider{ID: model.StorageProviderIDLocal, Type: model.StorageProviderTypeLocal, Enabled: true}, nil
 	}
 	return candidates[int(time.Now().UnixNano())%len(candidates)], nil
 }

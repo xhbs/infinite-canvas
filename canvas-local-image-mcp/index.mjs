@@ -11,7 +11,7 @@ const imageTypes = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/
 const maxImageBytes = 10 * 1024 * 1024;
 const tool = {
     name: "upload_local_image",
-    description: "将 Agent 所在电脑上的图片文件导入当前画布，仅保存到浏览器本地，不上传云端。",
+    description: "将 Agent 所在电脑上的图片文件导入当前画布；登录并启用本机存储时保存到服务电脑，否则保存在浏览器，不上传外部云存储。",
     inputSchema: {
         type: "object",
         properties: { path: { type: "string", description: "Agent 所在电脑可读取的图片文件路径" } },

@@ -19,7 +19,7 @@ export function isPanoramaNodeType(type: CanvasNodeType | null | undefined) {
 }
 
 export function isCanvasImageNodeType(type: CanvasNodeType | null | undefined) {
-    return type === CanvasNodeType.Image || type === CanvasNodeType.Panorama;
+    return type === CanvasNodeType.Image || type === CanvasNodeType.Gif || type === CanvasNodeType.Panorama;
 }
 
 export function buildPanoramaPrompt(userPrompt: string, hasReferenceImages: boolean) {

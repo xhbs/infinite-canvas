@@ -17,6 +17,7 @@ export type LocalModelChannel = {
     baseUrl: string;
     apiKey: string;
     models: string[];
+    disabledModels?: string[];
     modelCapabilities?: ModelCapabilities;
     uploadApiKey?: string;
     bridgeId?: string;
@@ -26,7 +27,7 @@ export type LocalModelChannel = {
 };
 
 export type VideoMultiPromptItem = { prompt: string; duration: string };
-export type VideoElementReference = { id: string; kind: "image" | "video" | "audio"; name: string; type: string; dataUrl?: string; url?: string; storageKey?: string; bytes?: number; width?: number; height?: number; durationMs?: number };
+export type VideoElementReference = { id: string; kind: "image" | "video" | "audio"; name: string; type: string; dataUrl?: string; url?: string; storageKey?: string; bytes?: number; width?: number; height?: number; durationMs?: number; annotationStatus?: "ready" | "processing" | "error" };
 export type VideoElementItem = { name: string; description: string; references: VideoElementReference[] };
 
 export type AiConfig = {
@@ -533,22 +534,26 @@ function normalizeVersionedBaseUrl(baseUrl: string) {
 
 export function normalizeLocalChannels(config: Partial<AiConfig>): LocalModelChannel[] {
     const channels = Array.isArray(config.localChannels) ? config.localChannels : [];
-    const normalized: LocalModelChannel[] = channels.map((channel, index) => ({
-        id: channel.id || `local-${index + 1}`,
-        protocol: channel.protocol || "openai",
-        name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
-        baseUrl: channel.baseUrl || "",
-        apiKey: channel.apiKey || "",
-        models: Array.isArray(channel.models) ? channel.models.filter(Boolean) : [],
-        modelCapabilities: channel.modelCapabilities || {},
-        ...(isWorkflowProtocol(channel.protocol || "") ? {
-            uploadApiKey: channel.uploadApiKey || "",
-            bridgeId: channel.bridgeId || "",
-            comfyUrl: channel.comfyUrl || "",
-            workflowDir: channel.workflowDir || "",
-            workflowSummaries: Array.isArray(channel.workflowSummaries) ? channel.workflowSummaries : [],
-        } : {}),
-    }));
+    const normalized: LocalModelChannel[] = channels.map((channel, index) => {
+        const disabledModels = Array.isArray(channel.disabledModels) ? channel.disabledModels.filter(Boolean) : [];
+        return {
+            id: channel.id || `local-${index + 1}`,
+            protocol: channel.protocol || "openai",
+            name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
+            baseUrl: channel.baseUrl || "",
+            apiKey: channel.apiKey || "",
+            models: Array.isArray(channel.models) ? channel.models.filter((model) => Boolean(model) && !disabledModels.includes(model)) : [],
+            disabledModels,
+            modelCapabilities: channel.modelCapabilities || {},
+            ...(isWorkflowProtocol(channel.protocol || "") ? {
+                uploadApiKey: channel.uploadApiKey || "",
+                bridgeId: channel.bridgeId || "",
+                comfyUrl: channel.comfyUrl || "",
+                workflowDir: channel.workflowDir || "",
+                workflowSummaries: Array.isArray(channel.workflowSummaries) ? channel.workflowSummaries : [],
+            } : {}),
+        };
+    });
     if (!normalized.length) {
         normalized.push({ id: "local-default", protocol: "openai", name: "本地直连", baseUrl: config.baseUrl || defaultConfig.baseUrl, apiKey: config.apiKey || "", models: Array.isArray(config.models) ? config.models.filter(Boolean) : [] });
     }

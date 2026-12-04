@@ -10,6 +10,7 @@ import { getBridgeMedia, putBridgeMedia } from "@/services/canvas-bridge-media";
 import { apiGet } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
 import { useUserStore } from "@/stores/use-user-store";
+import { assertCanvasImageAnnotationReady, canvasImageReferenceCandidates, type CanvasImageAnnotationReference } from "@/services/canvas-image-annotation-guard";
 
 export type UploadedImage = {
     url: string;
@@ -302,7 +303,7 @@ function reportStorageSyncFailure(error: unknown) {
 
 export function canUseGlobalStorage(config: StorageConfig) {
     const user = useUserStore.getState().user;
-    return config.mode === "server_sqlite_s3" && Boolean(user && user.role !== "guest" && (user.role === "admin" || config.allowUserGlobalProvider));
+    return ["server_local", "server_sqlite_s3"].includes(config.mode) && Boolean(user && user.role !== "guest" && (user.role === "admin" || config.allowUserGlobalProvider));
 }
 
 function isLocalNetworkHost(hostname: string) {
@@ -389,6 +390,28 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     objectUrls.set(storageKey, urlObj);
     const meta = await readImageMeta(urlObj);
     return { url: urlObj, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type || meta.mimeType };
+}
+
+export async function persistCanvasAnnotationImage(blob: Blob, ownerToken: string | null) {
+    const local = await uploadImage(blob, { localOnly: true });
+    if (!ownerToken) return { image: local, syncError: null as string | null };
+    if (useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
+    try {
+        const remote = await maybeUploadImageToServer(blob, ownerToken);
+        if (!remote?.storageKey.startsWith("server:")) return { image: local, syncError: "账号图片存储未启用" as string | null };
+        if (useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
+        await store.setItem(remote.storageKey, blob);
+        const url = URL.createObjectURL(blob);
+        objectUrls.set(remote.storageKey, url);
+        const localUrl = objectUrls.get(local.storageKey);
+        if (localUrl) URL.revokeObjectURL(localUrl);
+        objectUrls.delete(local.storageKey);
+        await store.removeItem(local.storageKey);
+        return { image: { ...remote, url }, syncError: null as string | null };
+    } catch (error) {
+        if (useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
+        return { image: local, syncError: error instanceof Error ? error.message : "账号图片同步失败" };
+    }
 }
 
 export async function uploadRemoteImageToServer(url: string, filename: string): Promise<UploadedImage> {
@@ -548,6 +571,7 @@ export async function loadStorageConfig() {
 function imageExtension(mimeType: string) {
     if (mimeType === "image/jpeg") return "jpg";
     if (mimeType === "image/webp") return "webp";
+    if (mimeType === "image/gif") return "gif";
     return "png";
 }
 
@@ -562,7 +586,8 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
     return url;
 }
 
-export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
+export async function imageToDataUrl(image: CanvasImageAnnotationReference) {
+    assertCanvasImageAnnotationReady(image);
     const serverObjectId = image.storageKey?.startsWith("server:") ? image.storageKey.slice("server:".length) : "";
     const directGuestObject = image.storageKey?.startsWith("server:webdav:");
     const hasPersistedUrl = [image.dataUrl, image.url].some((url) => Boolean(url && !url.startsWith("blob:")));
@@ -570,15 +595,9 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
         ? await resolveLocalImageUrl(image.storageKey).catch(() => "")
         : "";
     const resolvedUrl = image.storageKey
-        ? await resolveImageUrl(image.storageKey, image.url || image.dataUrl || "")
+        ? await resolveImageUrl(image.storageKey, image.annotationStatus === "ready" ? "" : image.url || image.dataUrl || "")
         : "";
-    const urls = [
-        image.dataUrl && !image.dataUrl.startsWith("blob:") ? image.dataUrl : "",
-        image.url && !image.url.startsWith("blob:") ? image.url : "",
-        localUrl,
-        resolvedUrl,
-        serverObjectId && !directGuestObject ? `/api/files/${encodeURIComponent(serverObjectId)}/content` : "",
-    ].filter((url, index, list): url is string => Boolean(url) && list.indexOf(url) === index);
+    const urls = canvasImageReferenceCandidates(image, localUrl, resolvedUrl, serverObjectId && !directGuestObject ? `/api/files/${encodeURIComponent(serverObjectId)}/content` : "");
     if (!urls.length) return "";
     let lastError = "";
     for (const url of urls) {

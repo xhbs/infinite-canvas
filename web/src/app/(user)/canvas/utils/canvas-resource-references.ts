@@ -2,6 +2,7 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import { CanvasNodeType, type CanvasAssistantReference, type CanvasConnection, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "./canvas-panorama";
+import { canvasImageAnnotationStatus } from "@/services/canvas-image-annotation-guard";
 
 export type CanvasResourceKind = "image" | "video" | "audio" | "text";
 
@@ -17,14 +18,18 @@ export type CanvasResourceReference = {
     active: boolean;
 };
 
-export function assistantReferenceContentFromNode(node: CanvasNodeData): Partial<CanvasAssistantReference> | null {
-    const content = node.metadata?.content;
+export function assistantReferenceContentFromNode(node: CanvasNodeData, nodes: CanvasNodeData[] = [node]): Partial<CanvasAssistantReference> | null {
+    const imageNode = node.metadata?.isBatchRoot ? nodes.find((item) => item.id === node.metadata?.primaryImageId) || node : node;
+    const content = imageNode.metadata?.content;
     if (node.type === CanvasNodeType.Text) {
         const text = content || node.metadata?.prompt;
         return text ? { text } : null;
     }
     if (!content) return null;
-    if (isCanvasImageReferenceNode(node)) return { dataUrl: content, url: undefined, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType };
+    if (isCanvasImageReferenceNode(node)) {
+        const annotationStatus = canvasImageAnnotationStatus({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, dataUrl: content, annotationStatus: imageNode.metadata?.annotationStatus }) || imageNode.metadata?.annotationStatus;
+        return { dataUrl: content, url: undefined, storageKey: imageNode.metadata?.storageKey, mimeType: imageNode.metadata?.mimeType, annotationStatus };
+    }
     if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) return { dataUrl: undefined, url: content, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType };
     return null;
 }
@@ -109,7 +114,7 @@ export function isCanvasReferenceNode(node: CanvasNodeData) {
 }
 
 export function isCanvasImageReferenceNode(node: CanvasNodeData) {
-    return Boolean(node.metadata?.content && (isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Draft && node.metadata?.draft?.completed));
+    return Boolean((isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Draft && node.metadata?.draft?.completed) && (node.metadata?.content || node.metadata?.storageKey || node.metadata?.annotationDocument || node.metadata?.annotations?.length));
 }
 
 function resourceKind(node: CanvasNodeData): CanvasResourceKind | null {

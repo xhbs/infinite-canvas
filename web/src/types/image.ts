@@ -5,4 +5,6 @@ export type ReferenceImage = {
     dataUrl: string;
     url?: string;
     storageKey?: string;
+    annotationStatus?: "ready" | "processing" | "error";
+    annotationVersionId?: string;
 };

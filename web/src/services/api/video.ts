@@ -16,6 +16,7 @@ import { fetchAutoDLWorkflow } from "./autodl";
 import { isAgnesVideoV25Model, isCogVideoX3Model, isWan3VideoModel, modelKey, normalizeCogVideoX3Duration, supportsVideoAudioGeneration, videoDurationOptionsForModel } from "@/lib/video-model-capabilities";
 import { cacheMediaFileLocally, downloadRemoteMedia, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer } from "@/services/file-storage";
 import { autoSyncToCloud, imageToDataUrl, resolveImageUrl } from "@/services/image-storage";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady } from "@/services/canvas-image-annotation-guard";
 import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, directAIProviderForConfig, localChannelForActiveModel, type AiConfig, type VideoElementReference } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { deleteUpyunReferenceFile, isUpyunReferenceStorageReady, loadUpyunReferenceStorage, uploadUpyunReferenceFile } from "@/services/upyun-reference-storage";
@@ -133,6 +134,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         : undefined;
     const translation = await findParameterTranslation({...config,model});
     const input = normalizeVideoReferenceInput(references);
+    assertCanvasImageAnnotationsReady([...input.references, ...(input.firstFrame ? [input.firstFrame] : []), ...(input.lastFrame ? [input.lastFrame] : [])]);
     if (createOptions.draftTaskId) input.videoReferences = [];
     try {
         input.videoReferences = await prepareVideoReferences(input.videoReferences, createOptions);
@@ -205,7 +207,8 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 
 async function createTranslatedVideoTask(config: AiConfig, match: MatchedTranslation, prompt: string, references: Required<VideoReferenceInput>, options: VideoTaskCreateOptions, onProgress?: VideoProgressHandler): Promise<CreatedVideoGenerationTask> {
     const imageURL = async (image: ReferenceImage) => {
-        const publicUrl = publicHttpUrl(image.url) || publicHttpUrl(image.dataUrl);
+        assertCanvasImageAnnotationReady(image);
+        const publicUrl = image.annotationStatus ? "" : publicHttpUrl(image.url) || publicHttpUrl(image.dataUrl);
         if (publicUrl && new URL(publicUrl).protocol === "https:") return publicUrl;
         const upyun = loadUpyunReferenceStorage();
         if (!isUpyunReferenceStorageReady(upyun)) return publicUrl || imageToDataUrl(image);
@@ -820,6 +823,7 @@ async function normalizeKIEKlingElementList(value: AiConfig["videoElementList"] 
 
 async function elementReferenceToInputUrl(reference: VideoElementReference) {
     if (reference.kind === "image") {
+        if (reference.annotationStatus) return imageToDataUrl({ id: reference.id, dataUrl: reference.dataUrl, url: reference.url, storageKey: reference.storageKey, annotationStatus: reference.annotationStatus });
         const resolvedUrl = await resolveImageUrl(reference.storageKey, "");
         for (const url of [reference.url, resolvedUrl]) {
             const publicUrl = publicHttpUrl(url);
@@ -874,7 +878,7 @@ async function imageReferenceToFile(image: ReferenceImage) {
 
 async function imageReferenceToFormValue(image: ReferenceImage, options: VideoTaskCreateOptions) {
     const resolvedUrl = await resolveImageUrl(image.storageKey, "");
-    const imageUrls = [image.url, resolvedUrl, image.dataUrl];
+    const imageUrls = image.annotationStatus ? [] : [image.url, resolvedUrl, image.dataUrl];
     for (const url of imageUrls) {
         const publicUrl = publicHttpUrl(url);
         if (publicUrl && new URL(publicUrl).protocol === "https:") return publicUrl;
@@ -914,6 +918,7 @@ async function mediaReferenceToFormValue(media: ReferenceVideo | ReferenceAudio)
 }
 
 async function imageToAgnesReference(image: ReferenceImage) {
+    if (image.annotationStatus) return imageToDataUrl(image);
     const resolvedUrl = await resolveImageUrl(image.storageKey, "");
     for (const url of [image.dataUrl, image.url, resolvedUrl]) {
         const publicUrl = publicHttpUrl(url);
@@ -923,6 +928,7 @@ async function imageToAgnesReference(image: ReferenceImage) {
 }
 
 async function agnesVideoV25ReferenceUrl(reference: ReferenceImage | ReferenceVideo | ReferenceAudio) {
+    if ("dataUrl" in reference && reference.annotationStatus) return imageToDataUrl(reference);
     const resolvedUrl = "dataUrl" in reference
         ? await resolveImageUrl(reference.storageKey, reference.url || "")
         : await resolveMediaUrl(reference.storageKey, reference.url);

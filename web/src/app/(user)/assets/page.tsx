@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
+import { LocalStorageSyncButton } from "@/components/assets/local-storage-sync-button";
 import styles from "@/components/assets/resource-glass.module.css";
 
 const kindOptions = [
@@ -166,6 +167,7 @@ export default function AssetsPage() {
                             </div>
                         </div>
                         <div className={styles.actions}>
+                                <LocalStorageSyncButton />
                                 <button
                                     type="button"
                                     className={styles.actionButton}

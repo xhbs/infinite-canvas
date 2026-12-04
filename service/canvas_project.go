@@ -17,6 +17,8 @@ type canvasProjectMetadata struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
+var ErrCanvasProjectConflict = repository.ErrCanvasProjectConflict
+
 func canvasProjectFromRaw(
 	userID string,
 	raw json.RawMessage,
@@ -76,6 +78,7 @@ func CurrentUserCanvasProjects(
 func SaveCurrentUserCanvasProject(
 	ctx context.Context,
 	raw json.RawMessage,
+	expectedUpdatedAt string,
 ) (json.RawMessage, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
@@ -86,7 +89,23 @@ func SaveCurrentUserCanvasProject(
 	if err != nil {
 		return nil, err
 	}
-	saved, err := repository.SaveUserCanvasProject(project)
+	// The server owns the version; a client clock must never decide which edit wins.
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+	project.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	data["updatedAt"], _ = json.Marshal(project.UpdatedAt)
+	if expectedUpdatedAt == "" {
+		project.CreatedAt = project.UpdatedAt
+		data["createdAt"], _ = json.Marshal(project.CreatedAt)
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	project.ProjectData = string(encoded)
+	saved, err := repository.SaveUserCanvasProject(project, expectedUpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -94,31 +113,6 @@ func SaveCurrentUserCanvasProject(
 		return nil, errors.New("画布项目已删除")
 	}
 	return json.RawMessage(saved.ProjectData), nil
-}
-
-func SyncCurrentUserCanvasProjects(
-	ctx context.Context,
-	rawProjects []json.RawMessage,
-) ([]json.RawMessage, error) {
-	user, ok := UserFromContext(ctx)
-	if !ok || user.ID == "" {
-		return nil, errors.New("请先登录")
-	}
-
-	projects := make([]model.CanvasProject, 0, len(rawProjects))
-	for _, raw := range rawProjects {
-		project, err := canvasProjectFromRaw(user.ID, raw)
-		if err != nil {
-			return nil, err
-		}
-		projects = append(projects, project)
-	}
-
-	saved, err := repository.SaveUserCanvasProjects(user.ID, projects)
-	if err != nil {
-		return nil, err
-	}
-	return canvasProjectData(saved), nil
 }
 
 func DeleteCurrentUserCanvasProjects(

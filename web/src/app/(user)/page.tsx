@@ -15,6 +15,7 @@ import { useEffectiveConfig } from "@/stores/use-config-store";
 import { AssetPickerModal } from "./canvas/components/asset-picker-modal";
 import { CanvasAssistantComposer } from "./canvas/components/canvas-assistant-composer";
 import { useCanvasStore } from "./canvas/stores/use-canvas-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { canvasResourceLabel } from "./canvas/utils/canvas-resource-references";
 import {
     MAX_CANVAS_AGENT_SKILLS,
@@ -41,7 +42,7 @@ function toPendingAgentAsset(payload: InsertAssetPayload, label: string): Pendin
         reference = { id: nodeId, type: CanvasNodeType.Text, title: payload.title, label, text: payload.content };
     } else {
         const common = { id: nodeId, title: payload.title, label, storageKey: payload.storageKey, mimeType: payload.mimeType };
-        if (payload.kind === "image") reference = { ...common, type: CanvasNodeType.Image, dataUrl: payload.dataUrl };
+        if (payload.kind === "image") reference = { ...common, type: payload.mimeType === "image/gif" ? CanvasNodeType.Gif : CanvasNodeType.Image, dataUrl: payload.dataUrl };
         else if (payload.kind === "video") reference = { ...common, type: CanvasNodeType.Video, url: payload.url };
         else reference = { ...common, type: CanvasNodeType.Audio, url: payload.url };
     }
@@ -126,6 +127,10 @@ export default function IndexPage() {
     const submit = (nextPrompt = prompt, referenceIds = pendingAssets.map((asset) => asset.nodeId)) => {
         const text = nextPrompt.trim();
         if (!text || submitting) return;
+        if (!useUserStore.getState().token) {
+            router.push("/login?redirect=/");
+            return;
+        }
         if (!hydrated) {
             message.info("画布数据正在加载，请稍后再试");
             return;

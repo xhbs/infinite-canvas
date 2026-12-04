@@ -99,10 +99,10 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
     };
 
     return (
-        <div className="canvas-glass-surface-strong fx-popover-in absolute bottom-24 left-6 z-50 overflow-hidden rounded-xl border" style={{ width, height, background: "var(--glass-surface-strong)", borderColor: "var(--glass-border)" }}>
+        <div className="canvas-mini-map canvas-glass-surface-strong fx-popover-in absolute bottom-24 left-6 z-50 overflow-hidden rounded-xl border" style={{ width, height, background: "var(--glass-surface-strong)", borderColor: "var(--glass-border)" }}>
             <div
                 ref={containerRef}
-                className="relative h-full w-full cursor-crosshair"
+                className="relative h-full w-full touch-none cursor-crosshair"
                 onPointerDown={(event) => {
                     event.preventDefault();
                     event.currentTarget.setPointerCapture(event.pointerId);
@@ -113,6 +113,8 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                     if (isDragging) updateViewportFromEvent(event);
                 }}
                 onPointerUp={() => setIsDragging(false)}
+                onPointerCancel={() => setIsDragging(false)}
+                onLostPointerCapture={() => setIsDragging(false)}
                 onPointerLeave={() => setIsDragging(false)}
             >
                 {nodes.map((node) => {

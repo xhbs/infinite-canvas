@@ -15,7 +15,7 @@ import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
-import { CanvasNodeType, canvasVideoTaskStageLabel, type CanvasNodeData, type Position } from "../types";
+import { CanvasNodeType, canvasVideoTaskStageLabel, type CanvasDraftElement, type CanvasNodeData, type Position } from "../types";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 
@@ -46,10 +46,10 @@ type CanvasNodeProps = {
     batchOpening?: boolean;
     batchRecovering?: boolean;
     batchMotion?: { x: number; y: number; index: number };
-    onMouseDown: (event: React.MouseEvent, nodeId: string) => void;
+    onPointerDown: (event: React.PointerEvent, nodeId: string) => void;
     onHoverStart: (nodeId: string) => void;
     onHoverEnd: (nodeId: string) => void;
-    onConnectStart: (event: React.MouseEvent, nodeId: string, handleType: "source" | "target") => void;
+    onConnectStart: (event: React.PointerEvent, nodeId: string, handleType: "source" | "target") => void;
     onResize: (nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => void;
     onContentChange: (nodeId: string, content: string) => void;
     onTitleChange: (nodeId: string, title: string) => void;
@@ -95,7 +95,7 @@ type NodeContentRendererProps = {
     onEditDraft?: (node: CanvasNodeData) => void;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: () => void;
-    onMoveStart?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+    onMoveStart?: (event: React.PointerEvent<HTMLButtonElement>) => void;
 };
 
 export const CanvasNode = React.memo(function CanvasNode({
@@ -121,7 +121,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     batchOpening = false,
     batchRecovering = false,
     batchMotion,
-    onMouseDown,
+    onPointerDown,
     onHoverStart,
     onHoverEnd,
     onConnectStart,
@@ -158,6 +158,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const titleInputRef = useRef<HTMLInputElement>(null);
     const resizeRef = useRef({
         isResizing: false,
+        pointerId: -1,
         corner: "bottom-right" as ResizeCorner,
         startX: 0,
         startY: 0,
@@ -171,7 +172,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
     useLayoutEffect(() => {
         const { naturalWidth, naturalHeight, clientTaskId, isBatchRoot, batchRootId } = data.metadata || {};
-        if (((data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video) && clientTaskId && !isBatchRoot && !batchRootId || data.type === CanvasNodeType.Draft) && naturalWidth && naturalHeight) resizeRef.current.ratio = naturalWidth / naturalHeight;
+        if (((data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Gif || data.type === CanvasNodeType.Video) && clientTaskId && !isBatchRoot && !batchRootId || data.type === CanvasNodeType.Draft) && naturalWidth && naturalHeight) resizeRef.current.ratio = naturalWidth / naturalHeight;
     }, [data.type, data.metadata?.clientTaskId, data.metadata?.isBatchRoot, data.metadata?.batchRootId, data.metadata?.naturalWidth, data.metadata?.naturalHeight]);
 
     useEffect(() => {
@@ -233,8 +234,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     }, [isEditingContent]);
 
     const handleResizeMove = useCallback(
-        (event: MouseEvent) => {
-            if (!resizeRef.current.isResizing) return;
+        (event: PointerEvent) => {
+            if (!resizeRef.current.isResizing || event.pointerId !== resizeRef.current.pointerId) return;
 
             const dx = (event.clientX - resizeRef.current.startX) / scale;
             const dy = (event.clientY - resizeRef.current.startY) / scale;
@@ -273,17 +274,23 @@ export const CanvasNode = React.memo(function CanvasNode({
         [data.id, onResize, scale],
     );
 
-    const handleResizeUp = useCallback(() => {
+    const handleResizeUp = useCallback((event?: Event) => {
+        if (event instanceof PointerEvent && event.pointerId !== resizeRef.current.pointerId) return;
         resizeRef.current.isResizing = false;
-        window.removeEventListener("mousemove", handleResizeMove);
-        window.removeEventListener("mouseup", handleResizeUp);
+        window.removeEventListener("pointermove", handleResizeMove);
+        window.removeEventListener("pointerup", handleResizeUp);
+        window.removeEventListener("pointercancel", handleResizeUp);
+        window.removeEventListener("blur", handleResizeUp);
     }, [handleResizeMove]);
 
-    const handleResizeMouseDown = (event: React.MouseEvent, corner: ResizeCorner) => {
+    const handleResizePointerDown = (event: React.PointerEvent, corner: ResizeCorner) => {
+        if (event.button !== 0 || !event.isPrimary) return;
         event.stopPropagation();
         event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
         resizeRef.current = {
             isResizing: true,
+            pointerId: event.pointerId,
             corner,
             startX: event.clientX,
             startY: event.clientY,
@@ -294,14 +301,18 @@ export const CanvasNode = React.memo(function CanvasNode({
             keepRatio: ((isCanvasImageNodeType(data.type) || data.type === CanvasNodeType.Draft) && !data.metadata?.freeResize) || data.type === CanvasNodeType.Video,
             ratio: (data.metadata?.naturalWidth || data.width) / (data.metadata?.naturalHeight || data.height || 1),
         };
-        window.addEventListener("mousemove", handleResizeMove);
-        window.addEventListener("mouseup", handleResizeUp);
+        window.addEventListener("pointermove", handleResizeMove);
+        window.addEventListener("pointerup", handleResizeUp);
+        window.addEventListener("pointercancel", handleResizeUp);
+        window.addEventListener("blur", handleResizeUp);
     };
 
     useEffect(() => {
         return () => {
-            window.removeEventListener("mousemove", handleResizeMove);
-            window.removeEventListener("mouseup", handleResizeUp);
+            window.removeEventListener("pointermove", handleResizeMove);
+            window.removeEventListener("pointerup", handleResizeUp);
+            window.removeEventListener("pointercancel", handleResizeUp);
+            window.removeEventListener("blur", handleResizeUp);
         };
     }, [handleResizeMove, handleResizeUp]);
 
@@ -324,12 +335,13 @@ export const CanvasNode = React.memo(function CanvasNode({
                 setHovered(false);
                 onHoverEnd(data.id);
             }}
-            onMouseDownCapture={(event) => {
+            onPointerDownCapture={(event) => {
                 if (!referenceSelectionState) return;
                 event.preventDefault();
                 event.stopPropagation();
                 if (event.button === 0 && referenceSelectionState === "available") onSelectReference?.(data.id);
             }}
+            onLostPointerCapture={(event) => handleResizeUp(event.nativeEvent)}
             onContextMenu={(event) => {
                 if (referenceSelectionState) event.preventDefault();
                 else onContextMenu(event, data.id);
@@ -390,7 +402,11 @@ export const CanvasNode = React.memo(function CanvasNode({
                     borderColor: isGroup ? isGroupDropTarget || isActive ? selectionBlue : theme.node.stroke : hasImageContent ? imageBorderColor : isActive ? selectionBlue : isRelated ? theme.node.muted : theme.node.stroke,
                     boxShadow: isGroupDropTarget ? `0 0 0 2px color-mix(in srgb, ${selectionBlue} 40%, transparent)` : isGroup && isSelected ? `0 0 0 1px color-mix(in srgb, ${selectionBlue} 34%, transparent)` : isActive ? `0 0 0 1px color-mix(in srgb, ${selectionBlue} 34%, transparent)` : isRelated && !isBatchChild ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
                 }}
-                onMouseDown={(event) => onMouseDown(event, data.id)}
+                onPointerDown={(event) => {
+                    const target = event.target instanceof Element ? event.target : null;
+                    if (target?.closest("button,a,input,textarea,select,label,[role='button'],[role='slider'],.ant-select,.ant-segmented,[contenteditable='true'],[data-canvas-no-zoom]")) return;
+                    onPointerDown(event, data.id);
+                }}
                 onDoubleClick={(event) => {
                     if (referenceSelectionState) {
                         event.preventDefault();
@@ -461,7 +477,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                             onEditDraft={onEditDraft}
                             onToggleBatch={() => onToggleBatch?.(data.id)}
                             onSetBatchPrimary={() => onSetBatchPrimary?.(data)}
-                            onMoveStart={(event) => onMouseDown(event, data.id)}
+                            onMoveStart={(event) => onPointerDown(event, data.id)}
                         />
                     ) : null}
                 </div>
@@ -476,16 +492,16 @@ export const CanvasNode = React.memo(function CanvasNode({
                     </div>
                 ) : null}
 
-                {!referenceSelectionState ? <ResizeHandle corner="top-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="top-right" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="bottom-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState ? <ResizeHandle corner="top-left" onPointerDown={handleResizePointerDown} /> : null}
+                {!referenceSelectionState ? <ResizeHandle corner="top-right" onPointerDown={handleResizePointerDown} /> : null}
+                {!referenceSelectionState ? <ResizeHandle corner="bottom-left" onPointerDown={handleResizePointerDown} /> : null}
+                {!referenceSelectionState ? <ResizeHandle corner="bottom-right" onPointerDown={handleResizePointerDown} /> : null}
             </div>
 
             {!referenceSelectionState && !isGroup ? (
                 <>
-                    <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} />
-                    <ConnectionHandleDot side="right" visible={data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onMouseDown={(event) => onConnectStart(event, data.id, "source")} />
+                    <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onPointerDown={(event) => onConnectStart(event, data.id, "target")} />
+                    <ConnectionHandleDot side="right" visible={data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onPointerDown={(event) => onConnectStart(event, data.id, "source")} />
                 </>
             ) : null}
 
@@ -514,6 +530,7 @@ function NodeContent(props: NodeContentRendererProps) {
 const nodeContentRenderers = {
     [CanvasNodeType.Text]: TextContent,
     [CanvasNodeType.Image]: ImageNodeContent,
+    [CanvasNodeType.Gif]: ImageNodeContent,
     [CanvasNodeType.Panorama]: PanoramaNodeContent,
     [CanvasNodeType.Config]: EmptyImageContent,
     [CanvasNodeType.Video]: VideoNodeContent,
@@ -636,12 +653,13 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
     const textStyle = { fontSize: `${fontSize}px`, lineHeight: `${Math.round(fontSize * 1.65)}px`, color: theme.node.text, boxSizing: "border-box" } as React.CSSProperties;
 
     return (
-        <div className="flex h-full w-full flex-col overflow-hidden">
+        <div className="flex h-full w-full touch-none flex-col overflow-hidden">
             {isEditingContent ? (
                 <CanvasResourceMentionTextarea
                     ref={textareaRef}
+                    data-canvas-no-zoom
                     className="thin-scrollbar block h-full w-full resize-none overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent p-4 m-0 font-mono outline-none select-text appearance-none"
-                    style={textStyle}
+                    style={{ ...textStyle, touchAction: "pan-y" }}
                     value={node.metadata?.content || ""}
                     references={mentionReferences}
                     highlightLabels={false}
@@ -657,7 +675,7 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
             ) : (
                 <div
                     className="thin-scrollbar block h-full w-full min-w-0 overflow-y-auto break-words bg-transparent p-4 [&_p]:my-2 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_h1]:mb-2 [&_h1]:mt-4 [&_h1]:text-[1.5em] [&_h1]:font-semibold [&_h1]:leading-tight [&_h1:first-child]:mt-0 [&_h2]:mb-2 [&_h2]:mt-4 [&_h2]:text-[1.25em] [&_h2]:font-semibold [&_h2]:leading-tight [&_h2:first-child]:mt-0 [&_h3]:my-3 [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-[color:var(--markdown-border)] [&_blockquote]:pl-3 [&_blockquote]:opacity-80 [&_hr]:my-3 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-[color:var(--markdown-border)] [&_code]:rounded [&_code]:bg-[var(--markdown-surface)] [&_code]:px-1 [&_code]:font-mono [&_code]:text-[0.85em] [&_pre]:my-2 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-[var(--markdown-surface)] [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-[0.85em] [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:my-2 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_th]:border-b [&_th]:border-[color:var(--markdown-border)] [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_td]:border-b [&_td]:border-[color:var(--markdown-border)] [&_td]:px-2 [&_td]:py-1.5 [&_a]:underline [&_a]:underline-offset-2 [&_img]:my-2 [&_img]:max-w-full [&_img]:rounded-md"
-                    style={{ ...textStyle, fontFamily: "inherit", "--markdown-surface": theme.toolbar.itemHover, "--markdown-border": theme.node.stroke } as React.CSSProperties}
+                    style={{ ...textStyle, touchAction: "none", fontFamily: "inherit", "--markdown-surface": theme.toolbar.itemHover, "--markdown-border": theme.node.stroke } as React.CSSProperties}
                     onWheelCapture={(event) => event.stopPropagation()}
                 >
                     {node.metadata?.content ? (
@@ -730,7 +748,7 @@ function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchExpanded
             <div className="flex size-14 items-center justify-center rounded-2xl" style={{ background: "var(--brand-accent-soft)", color: "var(--brand-accent)" }}>
                 <ImageIcon className="size-6 opacity-30" />
             </div>
-            <span className="text-[10px] tracking-[0.18em] opacity-50">{node.type === CanvasNodeType.Panorama ? "空全景图节点" : "空图片节点"}</span>
+            <span className="text-[10px] tracking-[0.18em] opacity-50">{node.type === CanvasNodeType.Panorama ? "空全景图节点" : node.type === CanvasNodeType.Gif ? "空 GIF 节点" : "空图片节点"}</span>
         </div>
     );
     if (isBatchRoot)
@@ -898,7 +916,7 @@ function ImageContent({
 
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
-            <div className="h-full w-full overflow-hidden rounded-3xl">
+            <div className="relative h-full w-full overflow-hidden rounded-3xl">
                 {media ?? (
                     <img
                         src={imageSource}
@@ -912,6 +930,11 @@ function ImageContent({
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
                 )}
+                {!media && !node.metadata?.annotationDocument && node.metadata?.annotations?.length ? (
+                    <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox={`0 0 ${node.metadata.naturalWidth || node.width} ${node.metadata.naturalHeight || node.height}`} preserveAspectRatio={node.metadata.freeResize ? "none" : "xMidYMid meet"} aria-hidden="true">
+                        {node.metadata.annotations.map((annotation) => renderImageAnnotation(annotation))}
+                    </svg>
+                ) : null}
             </div>
             {isBatchRoot ? (
                 <button
@@ -948,6 +971,14 @@ function ImageContent({
             ) : null}
         </BatchFrame>
     );
+}
+
+function renderImageAnnotation(annotation: CanvasDraftElement) {
+    if (annotation.type === "text" && annotation.text) return <text key={annotation.id} x={annotation.x} y={annotation.y} fill={annotation.color} fontSize={annotation.size} opacity={annotation.opacity} dominantBaseline="hanging">{annotation.text}</text>;
+    const points = annotation.points || [];
+    if (!points.length) return null;
+    const path = points.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" ");
+    return <path key={annotation.id} d={points.length === 1 ? `${path} l0.01 0` : path} fill="none" stroke={annotation.color} strokeWidth={annotation.size} strokeOpacity={annotation.opacity} strokeLinecap="round" strokeLinejoin="round" />;
 }
 
 function ImageInfoBar({ node }: { node: CanvasNodeData }) {
@@ -1002,7 +1033,7 @@ function BatchFrame({ batchCount, batchExpanded, batchOpening, batchRecovering, 
         </div>
     );
 }
-function ResizeHandle({ corner, onMouseDown }: { corner: ResizeCorner; onMouseDown: (event: React.MouseEvent, corner: ResizeCorner) => void }) {
+function ResizeHandle({ corner, onPointerDown }: { corner: ResizeCorner; onPointerDown: (event: React.PointerEvent, corner: ResizeCorner) => void }) {
     const positionClass = {
         "top-left": "-left-[14px] -top-[14px] cursor-nwse-resize",
         "top-right": "-right-[14px] -top-[14px] cursor-nesw-resize",
@@ -1010,17 +1041,17 @@ function ResizeHandle({ corner, onMouseDown }: { corner: ResizeCorner; onMouseDo
         "bottom-right": "-bottom-[14px] -right-[14px] cursor-nwse-resize",
     }[corner];
 
-    return <div className={`absolute z-50 size-7 ${positionClass}`} onMouseDown={(event) => onMouseDown(event, corner)} />;
+    return <div className={`absolute z-50 size-7 touch-none ${positionClass}`} onPointerDown={(event) => onPointerDown(event, corner)} />;
 }
 
-function ConnectionHandleDot({ side, visible, onMouseDown }: { side: "left" | "right"; visible: boolean; onMouseDown: (event: React.MouseEvent) => void }) {
+function ConnectionHandleDot({ side, visible, onPointerDown }: { side: "left" | "right"; visible: boolean; onPointerDown: (event: React.PointerEvent) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     return (
         <div
             className={`canvas-handle-group absolute top-1/2 z-30 flex size-12 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${side === "left" ? "-left-6" : "-right-6"
                 } ${visible ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"}`}
-            onMouseDown={onMouseDown}
+            onPointerDown={onPointerDown}
         >
             <div className="canvas-handle-dot size-3 rounded-full border-2" style={{ background: theme.node.panel, borderColor: theme.node.muted }} />
         </div>
