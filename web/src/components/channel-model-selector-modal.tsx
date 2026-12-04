@@ -2,13 +2,12 @@
 
 import { ReloadOutlined } from "@ant-design/icons";
 import { App, Button, Checkbox, Flex, Input, Modal, Segmented, Space, Tabs, Typography } from "antd";
-import dynamic from "next/dynamic";
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
 import { modelMatchesCapability, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
 
 type ModelSelectTabKey = "new" | "current";
-const ChannelParameterTranslationEditor = dynamic(() => import("@/components/channel-parameter-translation-editor").then((module) => module.ChannelParameterTranslationEditor), { ssr: false });
+const ChannelParameterTranslationEditor = lazy(() => import("@/components/channel-parameter-translation-editor").then((module) => ({ default: module.ChannelParameterTranslationEditor })));
 const capabilityOptions: Array<{ label: string; value: ModelCapability }> = [
     { label: "生图", value: "image" },
     { label: "视频", value: "video" },
@@ -20,19 +19,21 @@ type ChannelModelSelectorModalProps = {
     channel?: { name?: string; protocol?: string; baseUrl?: string; modelCapabilities?: ModelCapabilities };
     parameterTranslation?: string;
     models: string[];
+    disabledModels?: string[];
     sourceModels?: string[];
     onCancel: () => void;
-    onConfirm: (models: string[], modelCapabilities: ModelCapabilities, parameterTranslation: string) => void | Promise<void>;
+    onConfirm: (models: string[], modelCapabilities: ModelCapabilities, parameterTranslation: string, disabledModels: string[]) => void | Promise<void>;
     onFetchModels: () => Promise<string[] | undefined>;
     onModelsFetched?: (models: string[]) => void;
 };
 
-export function ChannelModelSelectorModal({ channel, parameterTranslation, models, sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
+export function ChannelModelSelectorModal({ channel, parameterTranslation, models, disabledModels: initialDisabledModels, sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
     const { message } = App.useApp();
     const modelLabel = useAutoDLWorkflowNames(channel ? [channel] : []);
     const [source, setSource] = useState(() => uniqueModels(sourceModels));
-    const [existing, setExisting] = useState(() => uniqueModels(models));
-    const [selected, setSelected] = useState(() => uniqueModels(models));
+    const [disabledModels, setDisabledModels] = useState(() => uniqueModels(initialDisabledModels || []));
+    const [existing, setExisting] = useState(() => uniqueModels([...models, ...(initialDisabledModels || [])]));
+    const [selected, setSelected] = useState(() => uniqueModels(models.filter((model) => !initialDisabledModels?.includes(model))));
     const [keyword, setKeyword] = useState("");
     const [newModel, setNewModel] = useState("");
     const [activeTab, setActiveTab] = useState<ModelSelectTabKey | "classification">("current");
@@ -47,7 +48,8 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
         const normalizedKeyword = keyword.trim().toLowerCase();
         return (activeTab === "classification" ? selected : groups[activeTab]).filter((model) => `${model} ${modelLabel(model, channel)}`.toLowerCase().includes(normalizedKeyword));
     }, [activeTab, channel, groups, keyword, modelLabel, selected]);
-    const activeSelectedCount = activeModels.filter((model) => selected.includes(model)).length;
+    const selectableActiveModels = activeModels.filter((model) => !disabledModels.includes(model));
+    const activeSelectedCount = selectableActiveModels.filter((model) => selected.includes(model)).length;
 
     const fetchModels = async () => {
         setActiveTab("new");
@@ -61,9 +63,10 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                 return;
             }
             const current = uniqueModels(selected);
-            setExisting(current);
+            const disabled = new Set(disabledModels);
+            setExisting(uniqueModels([...current, ...disabledModels]));
             setSource(uniqueModels(fetchedModels));
-            setSelected(uniqueModels([...fetchedModels, ...current]));
+            setSelected(uniqueModels([...fetchedModels.filter((model) => !disabled.has(model)), ...current]));
             setKeyword("");
             setNewModel("");
             setActiveTab("new");
@@ -78,6 +81,10 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
     const addModel = () => {
         const model = newModel.trim();
         if (!model) return;
+        if (disabledModels.includes(model)) {
+            message.info("该模型已禁用，请先在列表中启用");
+            return;
+        }
         setExisting((current) => uniqueModels([...current, model]));
         setSelected((current) => uniqueModels([...current, model]));
         setNewModel("");
@@ -85,10 +92,16 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
     };
 
     const toggleModel = (model: string, checked: boolean) => {
+        if (disabledModels.includes(model)) return;
         setSelected((current) => (checked ? uniqueModels([...current, model]) : current.filter((item) => item !== model)));
     };
 
-    const selectActiveModels = () => setSelected((current) => uniqueModels([...current, ...activeModels]));
+    const setModelDisabled = (model: string, disabled: boolean) => {
+        setDisabledModels((current) => disabled ? uniqueModels([...current, model]) : current.filter((item) => item !== model));
+        if (disabled) setSelected((current) => current.filter((item) => item !== model));
+    };
+
+    const selectActiveModels = () => setSelected((current) => uniqueModels([...current, ...selectableActiveModels]));
     const clearActiveModels = () => {
         const active = new Set(activeModels);
         setSelected((current) => current.filter((model) => !active.has(model)));
@@ -96,7 +109,7 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
     const confirm = async () => {
         setSaving(true);
         try {
-            await onConfirm(uniqueModels(selected), modelCapabilities, translation ?? parameterTranslation ?? "");
+            await onConfirm(uniqueModels(selected), modelCapabilities, translation ?? parameterTranslation ?? "", uniqueModels(disabledModels));
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存渠道配置失败");
         } finally {
@@ -150,7 +163,7 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                 />
                 <Flex justify="space-between" align="center" gap={12} wrap>
                     <Typography.Text type="secondary">
-                        当前列表已选择 {activeSelectedCount} / {activeModels.length}
+                        当前可选模型已选择 {activeSelectedCount} / {selectableActiveModels.length}
                     </Typography.Text>
                     <Space size={8}>
                         <Button size="small" type={isClassifying ? "primary" : "default"} disabled={!selected.length} onClick={() => { setActiveTab("classification"); setKeyword(""); }}>
@@ -159,7 +172,7 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                         <Button size="small" disabled={parameterTranslation === undefined} onClick={() => setIsTranslationOpen(true)}>
                             自定传参转译
                         </Button>
-                        <Button size="small" disabled={isClassifying || !activeModels.length || activeSelectedCount === activeModels.length} onClick={selectActiveModels}>
+                        <Button size="small" disabled={isClassifying || !selectableActiveModels.length || activeSelectedCount === selectableActiveModels.length} onClick={selectActiveModels}>
                             全选当前列表
                         </Button>
                         <Button size="small" disabled={isClassifying || !activeSelectedCount} onClick={clearActiveModels}>
@@ -184,9 +197,14 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                                     />
                                 </Flex>
                             ) : (
-                                <Checkbox key={model} checked={selected.includes(model)} onChange={(event) => toggleModel(model, event.target.checked)}>
-                                    <Typography.Text title={model} style={{ wordBreak: "break-all" }}>{modelLabel(model, channel)}</Typography.Text>
-                                </Checkbox>
+                                <Flex key={model} justify="space-between" align="center" gap={8}>
+                                    <Checkbox checked={selected.includes(model)} disabled={disabledModels.includes(model)} onChange={(event) => toggleModel(model, event.target.checked)}>
+                                        <Typography.Text type={disabledModels.includes(model) ? "secondary" : undefined} title={model} style={{ wordBreak: "break-all" }}>{modelLabel(model, channel)}</Typography.Text>
+                                    </Checkbox>
+                                    {initialDisabledModels !== undefined && <Button size="small" type="link" onClick={() => setModelDisabled(model, !disabledModels.includes(model))}>
+                                        {disabledModels.includes(model) ? "启用" : "禁用"}
+                                    </Button>}
+                                </Flex>
                             ))}
                         </div>
                     ) : (
@@ -197,7 +215,7 @@ export function ChannelModelSelectorModal({ channel, parameterTranslation, model
                 </div>
             </Flex>
         </Modal>
-        {isTranslationOpen && <ChannelParameterTranslationEditor name={channel?.name} baseUrl={channel?.baseUrl} models={selected} value={translation ?? parameterTranslation ?? ""} onSave={setTranslation} onClose={() => setIsTranslationOpen(false)} />}
+        {isTranslationOpen && <Suspense fallback={null}><ChannelParameterTranslationEditor name={channel?.name} baseUrl={channel?.baseUrl} models={selected} value={translation ?? parameterTranslation ?? ""} onSave={setTranslation} onClose={() => setIsTranslationOpen(false)} /></Suspense>}
         </>
     );
 }

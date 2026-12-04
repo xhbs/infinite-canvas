@@ -5,7 +5,6 @@ import { App, Button, Modal, Segmented, Tooltip } from "antd";
 import { Download, Ellipsis, Eye, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Scissors, Settings2, TextWrap, Trash2, Upload, Video } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import dynamic from "next/dynamic";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
@@ -16,8 +15,7 @@ import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panor
 import { isCanvasImageReferenceNode } from "../utils/canvas-resource-references";
 import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-image-toolbar-settings-modal";
 import { IMAGE_QUICK_TOOLS_STORAGE_KEY, PANORAMA_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, defaultPanoramaQuickToolIds, readImageQuickToolsConfig, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
-
-const CanvasNodeLogs = dynamic(() => import("./canvas-node-logs").then((module) => module.CanvasNodeLogs), { ssr: false });
+import { CanvasNodeLogs } from "./canvas-node-logs";
 
 type CanvasNodeHoverToolbarProps = {
     node: CanvasNodeData | null;

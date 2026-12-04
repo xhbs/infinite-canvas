@@ -3,6 +3,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { autoDLBaseUrl, isAutoDLConfig } from "@/lib/autodl";
 import { fetchAutoDLWorkflow, fetchAutoDLWorkflows } from "@/services/api/autodl";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 import type { AiConfig } from "@/stores/use-config-store";
 
 export function useAutoDLWorkflow(config: AiConfig, model = config.model) {
@@ -19,7 +20,7 @@ export function useAutoDLWorkflow(config: AiConfig, model = config.model) {
 type AutoDLChannel = { protocol?: string; baseUrl?: string };
 
 export function useAutoDLWorkflowNames(channels: AutoDLChannel[]) {
-    const baseUrls = [...new Set(channels.filter((channel) => channel.protocol === "autodl").map((channel) => (channel.baseUrl || "https://autodl.art").trim().replace(/\/+$/, "")))];
+    const baseUrls = isDesktopApp() ? [] : [...new Set(channels.filter((channel) => channel.protocol === "autodl").map((channel) => (channel.baseUrl || "https://autodl.art").trim().replace(/\/+$/, "")))];
     const queries = useQueries({ queries: baseUrls.map((baseUrl) => ({
         queryKey: ["autodl", baseUrl, "workflows"],
         queryFn: () => fetchAutoDLWorkflows(baseUrl),

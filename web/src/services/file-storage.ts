@@ -2,10 +2,10 @@
 
 import localforage from "localforage";
 import { nanoid } from "nanoid";
+import { getDesktopMedia, isDesktopApp, listDesktopMediaKeys, removeDesktopMedia, setDesktopMedia } from "@/services/desktop-media-storage";
 
 import { deleteAnonymousStorageFile, uploadAnonymousStorageFile } from "@/services/anonymous-storage";
 import { apiGet } from "@/services/api/request";
-import { getBridgeMedia, putBridgeMedia } from "@/services/canvas-bridge-media";
 import { autoSyncToCloud, canUseGlobalStorage, clearAutoSyncCache, getProxyUrl, loadUserStorageProvider, toProviderPayload, type StorageConfig, type UserWebDAVStorageProvider } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -17,6 +17,7 @@ let storageConfigPromise: Promise<StorageConfig> | null = null;
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file", syncId?: string, tokenOverride?: string): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(input)).blob() : input;
+    if (isDesktopApp()) return cacheMediaFileLocally(blob, prefix);
     const uploaded = await autoSyncToCloud(syncId || blob, async () => {
         const metadataUrl = blob.type.startsWith("video/") ? URL.createObjectURL(blob) : undefined;
         try {
@@ -31,7 +32,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", syn
 
 export async function cacheMediaFileLocally(blob: Blob, prefix = "file"): Promise<UploadedFile> {
     const storageKey = `${prefix}:${nanoid()}`;
-    await store.setItem(storageKey, blob);
+    if (!await setDesktopMedia(storageKey, blob)) await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : {};
@@ -39,6 +40,7 @@ export async function cacheMediaFileLocally(blob: Blob, prefix = "file"): Promis
 }
 
 export async function uploadAssetMediaFile(file: File, prefix = "asset-media"): Promise<UploadedFile> {
+    if (isDesktopApp()) return cacheMediaFileLocally(file, prefix);
     try {
         return await uploadMediaBlobToServer(file, file.name || `${prefix}-${nanoid()}`);
     } catch (error) {
@@ -104,7 +106,7 @@ async function uploadWebDAVMediaDirect(blob: Blob, filename: string, provider: U
 }
 
 async function cacheAnonymousMedia(uploaded: UploadedFile, blob: Blob) {
-    await store.setItem(uploaded.storageKey, blob);
+    if (!await setDesktopMedia(uploaded.storageKey, blob)) await store.setItem(uploaded.storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(uploaded.storageKey, url);
     const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : {};
@@ -128,7 +130,8 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey).catch(() => null);
+    const desktopMedia = await getDesktopMedia(storageKey).catch(() => null);
+    const blob = desktopMedia?.blob || await store.getItem<Blob>(storageKey).catch(() => null);
     if (blob) {
         const url = URL.createObjectURL(blob);
         objectUrls.set(storageKey, url);
@@ -158,25 +161,17 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
         const url = info.publicUrl || `/api/files/${encodeURIComponent(id)}/content`;
         return url;
     }
-    // canvas-bridge 媒体中继，可选：本地未命中时尝试从本机桥取回并存回本地
-    if (!storageKey.startsWith("server:")) {
-        try {
-            const bridged = await getBridgeMedia(storageKey);
-            if (bridged) return await setMediaBlob(storageKey, bridged);
-        } catch {
-            // 静默退回原有 fallback 行为
-        }
-    }
     return fallback;
 }
 
 export async function getMediaBlob(storageKey: string) {
+    const desktopMedia = await getDesktopMedia(storageKey);
+    if (desktopMedia) return desktopMedia.blob;
     return store.getItem<Blob>(storageKey);
 }
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {
-    await store.setItem(storageKey, blob);
-    void putBridgeMedia(storageKey, blob); // canvas-bridge 媒体中继，可选；失败静默
+    if (!await setDesktopMedia(storageKey, blob)) await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
@@ -236,7 +231,7 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
-            await store.removeItem(key);
+            if (!await removeDesktopMedia([key])) await store.removeItem(key);
             clearAutoSyncCache(key);
         }),
     );
@@ -245,10 +240,12 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
 export async function cleanupUnusedMedia(usedData: unknown) {
     const usedKeys = collectMediaStorageKeys(usedData);
     const unused: string[] = [];
-    await store.iterate((_value, key) => {
+    const desktopKeys = await listDesktopMediaKeys("");
+    if (desktopKeys) unused.push(...desktopKeys.filter((key) => !usedKeys.has(key) && !key.startsWith("image:")));
+    else await store.iterate((_value, key) => {
         if (!usedKeys.has(key)) unused.push(key);
     });
-    await Promise.all(unused.map((key) => store.removeItem(key)));
+    if (!await removeDesktopMedia(unused)) await Promise.all(unused.map((key) => store.removeItem(key)));
 }
 
 export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()) {

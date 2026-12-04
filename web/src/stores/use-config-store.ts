@@ -2,13 +2,109 @@
 
 import { useMemo } from "react";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 
 import { directAIProviderForProtocol, isWorkflowProtocol, type DirectAIProvider, type ModelChannelProtocol } from "@/lib/model-channel";
 import type { WorkflowRef, WorkflowSummary } from "@/lib/workflow-channel";
 import { apiGet } from "@/services/api/request";
 import type { AdminPublicSettings } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
+import { localForageStorage } from "@/lib/localforage-storage";
+import { isDesktopApp } from "@/services/desktop-media-storage";
+
+const DESKTOP_CREDENTIAL_PREFIX = "desktop-credential:";
+let desktopConfigSavePromise: Promise<void> = Promise.resolve();
+let suppressDesktopConfigWrite = false;
+
+function setDesktopConfigPersistenceError(persistenceError: string | null) {
+    suppressDesktopConfigWrite = true;
+    try {
+        useConfigStore.setState({ persistenceError });
+    } finally {
+        suppressDesktopConfigWrite = false;
+    }
+}
+
+function credentialMarker(id: string) {
+    return `${DESKTOP_CREDENTIAL_PREFIX}${id}`;
+}
+
+async function saveDesktopCredential(id: string, secret: string, baseUrl: string, additionalOrigins: string[] = []) {
+    if (!secret) {
+        await window.infiniteCanvas.credentials.remove(id);
+        return "";
+    }
+    const origin = (() => {
+        try {
+            return new URL(baseUrl).origin;
+        } catch {
+            return "";
+        }
+    })();
+    if (secret.startsWith(DESKTOP_CREDENTIAL_PREFIX)) {
+        if (secret !== credentialMarker(id) || !await window.infiniteCanvas.credentials.has(id)) {
+            throw new Error("桌面凭据引用无效，请重新输入密钥");
+        }
+        if (origin) await window.infiniteCanvas.credentials.bindOrigin(id, origin);
+        await Promise.all(additionalOrigins.map((value) => window.infiniteCanvas.credentials.bindOrigin(id, value)));
+        return secret;
+    }
+    await window.infiniteCanvas.credentials.set(id, secret, [...(origin ? [origin] : []), ...additionalOrigins]);
+    return credentialMarker(id);
+}
+
+const configStorage: StateStorage = {
+    getItem: (name) => localForageStorage.getItem(name),
+    setItem: (name, value) => {
+        if (isDesktopApp() && suppressDesktopConfigWrite) return;
+        if (!isDesktopApp()) {
+            return localForageStorage.setItem(name, value);
+        }
+        desktopConfigSavePromise = desktopConfigSavePromise.catch(() => undefined).then(async () => {
+            try {
+            const persisted = JSON.parse(value) as { state?: { config?: AiConfig }; version?: number };
+            const config = persisted.state?.config;
+            if (!config) return;
+            const safeConfig = { ...config };
+            safeConfig.apiKey = config.apiKey.startsWith(DESKTOP_CREDENTIAL_PREFIX)
+                ? config.apiKey
+                : await saveDesktopCredential("model:default", config.apiKey, config.baseUrl);
+            const channels = normalizeLocalChannels(config);
+            const keepCredentialIds = new Set(["model:default"]);
+            safeConfig.localChannels = await Promise.all(channels.map(async (channel) => {
+                const channelCredential = `model-channel:${channel.id}`;
+                const uploadCredential = `model-upload:${channel.id}`;
+                const additionalOrigins = channel.protocol === "kie" ? ["https://kieai.redpandaai.co"] : [];
+                keepCredentialIds.add(channelCredential);
+                if (channel.uploadApiKey) keepCredentialIds.add(uploadCredential);
+                return {
+                    ...channel,
+                    apiKey: await saveDesktopCredential(channelCredential, channel.apiKey, channel.baseUrl, additionalOrigins),
+                    uploadApiKey: channel.uploadApiKey
+                        ? await saveDesktopCredential(uploadCredential, channel.uploadApiKey, channel.baseUrl)
+                        : "",
+                };
+            }));
+            const staleCredentials = (await window.infiniteCanvas.credentials.list()).filter((id) =>
+                (id.startsWith("model-channel:") || id.startsWith("model-upload:")) && !keepCredentialIds.has(id),
+            );
+            await Promise.all(staleCredentials.map((id) => window.infiniteCanvas.credentials.remove(id)));
+            await localForageStorage.setItem(name, JSON.stringify({ ...persisted, state: { ...persisted.state, config: safeConfig } }));
+                setDesktopConfigPersistenceError(null);
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : "AI 配置或密钥保存失败";
+                setDesktopConfigPersistenceError(detail);
+                throw error;
+            }
+        });
+        return desktopConfigSavePromise;
+    },
+    removeItem: (name) => localForageStorage.removeItem(name),
+};
+
+export async function flushDesktopConfigPersistence() {
+    await desktopConfigSavePromise;
+}
 
 export type LocalModelChannel = {
     id: string;
@@ -17,6 +113,7 @@ export type LocalModelChannel = {
     baseUrl: string;
     apiKey: string;
     models: string[];
+    disabledModels?: string[];
     modelCapabilities?: ModelCapabilities;
     uploadApiKey?: string;
     bridgeId?: string;
@@ -188,6 +285,7 @@ export const defaultConfig: AiConfig = {
 
 type ConfigStore = {
     config: AiConfig;
+    persistenceError: string | null;
     publicSettings: AdminPublicSettings | null;
     isPublicSettingsLoading: boolean;
     isConfigOpen: boolean;
@@ -398,17 +496,44 @@ export const useConfigStore = create<ConfigStore>()(
     persist(
         (set, get) => ({
             config: defaultConfig,
+            persistenceError: null,
             publicSettings: null,
             isPublicSettingsLoading: false,
             isConfigOpen: false,
             shouldPromptContinue: false,
-            updateConfig: (key, value) =>
-                set((state) => ({
-                    config: {
-                        ...state.config,
-                        [key]: value,
-                    },
-                })),
+            updateConfig: (key, value) => {
+                if (!isDesktopApp() || key !== "apiKey" && key !== "localChannels") {
+                    set((state) => ({ config: { ...state.config, [key]: value } }));
+                    return;
+                }
+                const current = get().config;
+                if (key === "apiKey") {
+                    if ((value as string).startsWith(DESKTOP_CREDENTIAL_PREFIX)) {
+                        set((state) => ({ config: { ...state.config, apiKey: value as string } }));
+                        return;
+                    }
+                    void saveDesktopCredential("model:default", value as string, current.baseUrl).then((apiKey) => {
+                        set((state) => ({ config: { ...state.config, apiKey } }));
+                    }).catch((error) => {
+                        setDesktopConfigPersistenceError(error instanceof Error ? error.message : "模型密钥保存失败");
+                        console.error("Failed to save desktop model credential", error);
+                    });
+                    return;
+                }
+                const channels = value as LocalModelChannel[];
+                void Promise.all(channels.map(async (channel) => ({
+                    ...channel,
+                    apiKey: await saveDesktopCredential(`model-channel:${channel.id}`, channel.apiKey, channel.baseUrl, channel.protocol === "kie" ? ["https://kieai.redpandaai.co"] : []),
+                    uploadApiKey: channel.uploadApiKey
+                        ? await saveDesktopCredential(`model-upload:${channel.id}`, channel.uploadApiKey, channel.baseUrl)
+                        : "",
+                }))).then((localChannels) => {
+                    set((state) => ({ config: { ...state.config, localChannels } }));
+                }).catch((error) => {
+                    setDesktopConfigPersistenceError(error instanceof Error ? error.message : "渠道密钥保存失败");
+                    console.error("Failed to save desktop channel credentials", error);
+                });
+            },
             loadPublicSettings: async () => {
                 if (get().isPublicSettingsLoading) return;
                 set({ isPublicSettingsLoading: true });
@@ -425,6 +550,7 @@ export const useConfigStore = create<ConfigStore>()(
         }),
         {
             name: CONFIG_STORE_KEY,
+            storage: createJSONStorage(() => configStorage),
             partialize: (state) => ({ config: state.config }),
             merge: (persisted, current) => {
                 const persistedState = (persisted || {}) as Partial<ConfigStore>;
@@ -533,22 +659,26 @@ function normalizeVersionedBaseUrl(baseUrl: string) {
 
 export function normalizeLocalChannels(config: Partial<AiConfig>): LocalModelChannel[] {
     const channels = Array.isArray(config.localChannels) ? config.localChannels : [];
-    const normalized: LocalModelChannel[] = channels.map((channel, index) => ({
-        id: channel.id || `local-${index + 1}`,
-        protocol: channel.protocol || "openai",
-        name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
-        baseUrl: channel.baseUrl || "",
-        apiKey: channel.apiKey || "",
-        models: Array.isArray(channel.models) ? channel.models.filter(Boolean) : [],
-        modelCapabilities: channel.modelCapabilities || {},
-        ...(isWorkflowProtocol(channel.protocol || "") ? {
-            uploadApiKey: channel.uploadApiKey || "",
-            bridgeId: channel.bridgeId || "",
-            comfyUrl: channel.comfyUrl || "",
-            workflowDir: channel.workflowDir || "",
-            workflowSummaries: Array.isArray(channel.workflowSummaries) ? channel.workflowSummaries : [],
-        } : {}),
-    }));
+    const normalized: LocalModelChannel[] = channels.map((channel, index) => {
+        const disabledModels = Array.isArray(channel.disabledModels) ? channel.disabledModels.filter(Boolean) : [];
+        return {
+            id: channel.id || `local-${index + 1}`,
+            protocol: channel.protocol || "openai",
+            name: typeof channel.name === "string" ? channel.name : `本地渠道 ${index + 1}`,
+            baseUrl: channel.baseUrl || "",
+            apiKey: channel.apiKey || "",
+            models: Array.isArray(channel.models) ? channel.models.filter((model) => Boolean(model) && !disabledModels.includes(model)) : [],
+            disabledModels,
+            modelCapabilities: channel.modelCapabilities || {},
+            ...(isWorkflowProtocol(channel.protocol || "") ? {
+                uploadApiKey: channel.uploadApiKey || "",
+                bridgeId: channel.bridgeId || "",
+                comfyUrl: channel.comfyUrl || "",
+                workflowDir: channel.workflowDir || "",
+                workflowSummaries: Array.isArray(channel.workflowSummaries) ? channel.workflowSummaries : [],
+            } : {}),
+        };
+    });
     if (!normalized.length) {
         normalized.push({ id: "local-default", protocol: "openai", name: "本地直连", baseUrl: config.baseUrl || defaultConfig.baseUrl, apiKey: config.apiKey || "", models: Array.isArray(config.models) ? config.models.filter(Boolean) : [] });
     }

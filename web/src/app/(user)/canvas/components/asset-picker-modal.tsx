@@ -20,11 +20,12 @@ export type AssetPickerTab = "my-assets" | "library";
 type Props = {
     open: boolean;
     defaultTab?: AssetPickerTab;
+    localOnly?: boolean;
     onInsert: (payload: InsertAssetPayload) => void;
     onClose: () => void;
 };
 
-export function AssetPickerModal({ open, defaultTab = "my-assets", onInsert, onClose }: Props) {
+export function AssetPickerModal({ open, defaultTab = "my-assets", localOnly = false, onInsert, onClose }: Props) {
     const [activeTab, setActiveTab] = useState<AssetPickerTab>(defaultTab);
 
     useEffect(() => {
@@ -38,7 +39,7 @@ export function AssetPickerModal({ open, defaultTab = "my-assets", onInsert, onC
                 onChange={(key) => setActiveTab(key as AssetPickerTab)}
                 items={[
                     { key: "my-assets", label: "我的素材", children: <MyAssetsTab onInsert={onInsert} /> },
-                    { key: "library", label: "素材库", children: <LibraryTab onInsert={onInsert} /> },
+                    ...(!localOnly ? [{ key: "library", label: "素材库", children: <LibraryTab onInsert={onInsert} /> }] : []),
                 ]}
             />
         </Modal>

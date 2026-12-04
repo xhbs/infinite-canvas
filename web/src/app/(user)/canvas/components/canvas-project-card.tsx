@@ -2,13 +2,13 @@
 
 import { memo } from "react";
 import { ArrowUpRight, Check, Download, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { Button, Input } from "antd";
 
 import { useCanvasStore, type CanvasProject } from "../stores/use-canvas-store";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { CanvasNodeType } from "../types";
 import { exportCanvasProjects } from "../utils/canvas-export";
+import { useCanvasDesktopRouter } from "../desktop-router";
 
 const CanvasProjectPreview = memo(function CanvasProjectPreview({ nodes, connections }: Pick<CanvasProject, "nodes" | "connections">) {
     const count = Math.min(nodes.length, 36);
@@ -76,7 +76,7 @@ const CanvasProjectPreview = memo(function CanvasProjectPreview({ nodes, connect
 });
 
 export const CanvasProjectCard = memo(function CanvasProjectCard({ project, index }: { project: CanvasProject; index: number }) {
-    const router = useRouter();
+    const router = useCanvasDesktopRouter();
     const renameProject = useCanvasStore((state) => state.renameProject);
     const selected = useCanvasUiStore((state) => state.selectedProjectIds.includes(project.id));
     const editing = useCanvasUiStore((state) => state.editingProjectId === project.id);

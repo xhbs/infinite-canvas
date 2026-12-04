@@ -756,3 +756,6 @@ header nav a.app-top-nav-link:focus-visible {
     animation: none;
     mix-blend-mode: normal;
 }
+.desktop-window-drag-region {
+    -webkit-app-region: drag;
+}

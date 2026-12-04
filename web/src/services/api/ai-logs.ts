@@ -1,6 +1,7 @@
 import { localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { ensureAnonymousStorageSession } from "@/services/anonymous-storage";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 import type { AdminAICallLog } from "./admin";
 
 export type AICallLog = AdminAICallLog & { nodeId?: string; taskId?: string; stage?: string };
@@ -150,6 +151,7 @@ async function responseBody(response: Response) {
 }
 
 export async function loggedAIFetch(config: AiConfig, url: string | URL, init: RequestInit = {}, stage: LogStage = "create"): Promise<Response> {
+    if (isDesktopApp()) return fetch(url, init);
     const target = new URL(String(url), window.location.origin);
     if (target.origin === window.location.origin && target.pathname.startsWith("/api/v1/")) return fetch(url, init);
     const token = useUserStore.getState().token;

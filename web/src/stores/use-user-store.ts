@@ -1,9 +1,20 @@
 "use client";
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 
 import { AUTH_TOKEN_KEY, fetchCurrentUser, login, register, type AuthPayload, type AuthUser } from "@/services/api/auth";
+import { isDesktopApp } from "@/services/desktop-media-storage";
+
+const userSessionStorage: StateStorage = {
+    getItem: (name) => isDesktopApp() ? null : localStorage.getItem(name),
+    setItem: (name, value) => {
+        if (!isDesktopApp()) localStorage.setItem(name, value);
+    },
+    removeItem: (name) => {
+        if (!isDesktopApp()) localStorage.removeItem(name);
+    },
+};
 
 type UserStore = {
     token: string;
@@ -22,10 +33,14 @@ export const useUserStore = create<UserStore>()(
         (set, get) => ({
             token: "",
             user: null,
-            isReady: false,
+            isReady: isDesktopApp(),
             isLoading: false,
-            setSession: (token, user) => set({ token, user, isReady: true }),
-            clearSession: () => set({ token: "", user: null, isReady: true }),
+            setSession: (token, user) => {
+                if (!isDesktopApp()) set({ token, user, isReady: true });
+            },
+            clearSession: () => {
+                set({ token: "", user: null, isReady: true });
+            },
             hydrateUser: async () => {
                 const token = get().token;
                 if (!token) {
@@ -45,6 +60,7 @@ export const useUserStore = create<UserStore>()(
                 }
             },
             login: async (payload) => {
+                if (isDesktopApp()) throw new Error("桌面版不使用账号登录");
                 set({ isLoading: true });
                 try {
                     const session = await login(payload);
@@ -56,6 +72,7 @@ export const useUserStore = create<UserStore>()(
                 }
             },
             register: async (payload) => {
+                if (isDesktopApp()) throw new Error("桌面版不使用账号注册");
                 set({ isLoading: true });
                 try {
                     const session = await register(payload);
@@ -69,9 +86,10 @@ export const useUserStore = create<UserStore>()(
         }),
         {
             name: AUTH_TOKEN_KEY,
+            storage: createJSONStorage(() => userSessionStorage),
             partialize: (state) => ({ token: state.token }),
             onRehydrateStorage: () => (state) => {
-                if (state) state.isReady = false;
+                if (state) state.isReady = isDesktopApp();
             },
         },
     ),

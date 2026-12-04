@@ -1,8 +1,7 @@
 "use client";
 
 import { App, Button, Form, Input, Modal, Radio, Segmented, Select, Switch } from "antd";
-import dynamic from "next/dynamic";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { ChannelModelSelectorModal } from "@/components/channel-model-selector-modal";
 import type { WorkflowChannelSettings } from "@/components/workflow/workflow-channel-pane";
@@ -28,6 +27,7 @@ import { channelProtocolForConfig, filterChannelModelsByCapability, normalizeLoc
 import { useUserStore } from "@/stores/use-user-store";
 import { useChannelTranslationStore } from "@/stores/use-channel-translation-store";
 import { defaultUpyunReferenceStorage, loadUpyunReferenceStorage, saveUpyunReferenceStorage, type UpyunReferenceStorage } from "@/services/upyun-reference-storage";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 
 type ModelGroup = {
     capability: ModelCapability;
@@ -46,7 +46,7 @@ const modelGroups: ModelGroup[] = [
     { capability: "audio", modelKey: "audioModel", workflowKey: "audioWorkflowRef", channelKey: "audioChannelId", modelsKey: "audioModels", defaultLabel: "默认音频模型", optionsLabel: "音频模型可选项" },
 ];
 
-const WorkflowChannelPane = dynamic(() => import("@/components/workflow/workflow-channel-pane").then((module) => module.WorkflowChannelPane), { ssr: false });
+const WorkflowChannelPane = lazy(() => import("@/components/workflow/workflow-channel-pane").then((module) => ({ default: module.WorkflowChannelPane })));
 
 export function AppConfigModal() {
     const { message } = App.useApp();
@@ -120,7 +120,7 @@ export function AppConfigModal() {
         setUserStorage(loadUserS3StorageProvider() || defaultUserStorageProvider());
         setUserWebDAVStorage(loadUserWebDAVStorageProvider() || defaultUserWebDAVStorageProvider());
         accountConfigRef.current = { ready: false };
-        if (!isConfigOpen || !token || !user?.id) return;
+        if (isDesktopApp() || !isConfigOpen || !token || !user?.id) return;
         const accountToken = token;
         const accountId = user.id;
         const translationRevision = useChannelTranslationStore.getState().revisions[accountId] || 0;
@@ -174,7 +174,7 @@ export function AppConfigModal() {
     }, [isConfigOpen, token, updateConfig, user?.id]);
 
     useEffect(() => {
-        if (!isConfigOpen) return;
+        if (!isConfigOpen || isDesktopApp()) return;
         let canceled = false;
         void loadStorageConfig()
             .then((storage) => {
@@ -195,20 +195,20 @@ export function AppConfigModal() {
 			message.error("S3/R2 与 WebDAV 不能同时启用");
 			return;
 		}
-		if (token && !accountConfigRef.current.ready) {
+        if (token && !isDesktopApp() && !accountConfigRef.current.ready) {
 			message.warning("账号配置仍在加载，请稍后再保存");
 			return;
 		}
         if (!canUseRemoteChannel && config.channelMode !== "local") updateConfig("channelMode", "local");
         else if (canUseRemoteChannel && !allowCustomChannel && config.channelMode !== "remote") updateConfig("channelMode", "remote");
-        if (canUseUserStorageProvider) {
+        if (!isDesktopApp() && canUseUserStorageProvider) {
             saveUserStorageProvider(userStorage);
             saveUserWebDAVStorageProvider(userWebDAVStorage);
         }
-        saveUpyunReferenceStorage(upyunReferenceStorage);
+        if (!isDesktopApp()) saveUpyunReferenceStorage(upyunReferenceStorage);
         setSavingConfig(true);
 		try {
-			if (token) {
+            if (token && !isDesktopApp()) {
                 const configToSave = effectiveMode === "local" && config.channelMode !== "local" ? { ...config, channelMode: "local" as const } : config;
                 const workflowChannels = normalizeLocalChannels(config).filter((channel) => isWorkflowProtocol(channel.protocol));
                 let workflowData = accountConfigRef.current.workflowChannels;
@@ -225,7 +225,7 @@ export function AppConfigModal() {
                 ...(config.syncStorageConfig || remoteStorageSyncEnabled ? { s3: config.syncStorageConfig ? userStorage : { ...userStorage, enabled: false, endpoint: "", bucket: "", accessKeyId: "", secretAccessKey: "" } } : {}),
                 ...(config.syncWebDAVStorageConfig || remoteWebDAVStorageSyncEnabled ? { webdav: config.syncWebDAVStorageConfig ? userWebDAVStorage : { ...userWebDAVStorage, enabled: false, endpoint: "", username: "", password: "" } } : {}),
             };
-            if (token && canUseUserStorageProvider && Object.keys(providers).length) {
+            if (!isDesktopApp() && token && canUseUserStorageProvider && Object.keys(providers).length) {
                 await syncUserStorageProvider(token, providers);
                 setRemoteStorageSyncEnabled(config.syncStorageConfig);
                 setRemoteWebDAVStorageSyncEnabled(config.syncWebDAVStorageConfig);
@@ -233,7 +233,7 @@ export function AppConfigModal() {
             clearImageStorageCache();
             clearFileStorageCache();
             setConfigDialogOpen(false);
-            if ((config.syncStorageConfig || config.syncWebDAVStorageConfig) && !token) message.warning("请登录后再同步配置");
+            if (!isDesktopApp() && (config.syncStorageConfig || config.syncWebDAVStorageConfig) && !token) message.warning("请登录后再同步配置");
             else if (localIncomplete || modelIncomplete) message.warning("部分模型或本地渠道密钥尚未配置完整，配置已保存");
             else message.success(shouldPromptContinue ? "配置已保存，请继续刚才的请求" : "配置已保存");
             clearPromptContinue();
@@ -258,7 +258,8 @@ export function AppConfigModal() {
             const updated = new Map(channels.map((channel, index) => [channel.id, results[index]] as const));
             updateLocalChannels(allChannels.map((channel) => {
                 const result = updated.get(channel.id);
-                return result?.status === "fulfilled" ? { ...channel, models: result.value } : channel;
+                const disabled = new Set(channel.disabledModels || []);
+                return result?.status === "fulfilled" ? { ...channel, models: result.value.filter((model) => !disabled.has(model)) } : channel;
             }));
             const failedCount = results.filter((result) => result.status === "rejected").length;
             if (failedCount) message.warning(`${failedCount} 个渠道拉取失败，已保留原有模型，可在“选择”中手动增加模型`);
@@ -320,7 +321,7 @@ export function AppConfigModal() {
 
     const closeLocalModelSelector = () => setModelSelectChannelId("");
 
-    const confirmLocalModelSelector = async (models: string[], modelCapabilities: ModelCapabilities, source: string) => {
+    const confirmLocalModelSelector = async (models: string[], modelCapabilities: ModelCapabilities, source: string, disabledModels: string[]) => {
         if (!modelSelectChannelId) return;
         const accountId = user?.id || "guest";
         if (parameterTranslation !== undefined && source !== parameterTranslation) {
@@ -330,7 +331,7 @@ export function AppConfigModal() {
             await useChannelTranslationStore.getState().save(accountId, modelSelectChannelId, source);
             if ((useUserStore.getState().user?.id || "guest") !== accountId) throw new Error("登录状态已变化");
         }
-        patchLocalChannel(modelSelectChannelId, { models, modelCapabilities });
+        patchLocalChannel(modelSelectChannelId, { models, modelCapabilities, disabledModels });
         closeLocalModelSelector();
     };
 
@@ -486,7 +487,7 @@ export function AppConfigModal() {
                                                 options={modelChannelProtocolOptions}
                                                 onChange={(protocol: LocalModelChannel["protocol"]) => patchLocalChannel(channel.id, { protocol, baseUrl: modelChannelDefaultBaseUrls[protocol] })}
                                             />
-                                            {isWorkflowProtocol(channel.protocol) ? <div className="flex h-8 items-center justify-center rounded-md border border-dashed border-[var(--ant-color-border)] px-3 text-xs text-[var(--ant-color-text-secondary)] md:col-span-2">连接信息和工作流在「选择」里配置</div> : <><Input value={channel.baseUrl} placeholder="Base URL" onChange={(event) => patchLocalChannel(channel.id, { baseUrl: event.target.value })} /><Input.Password value={channel.apiKey} placeholder="API Key" onChange={(event) => patchLocalChannel(channel.id, { apiKey: event.target.value })} /></>}
+                                            {isWorkflowProtocol(channel.protocol) ? <div className="flex h-8 items-center justify-center rounded-md border border-dashed border-[var(--ant-color-border)] px-3 text-xs text-[var(--ant-color-text-secondary)] md:col-span-2">连接信息和工作流在「选择」里配置</div> : <><Input value={channel.baseUrl} placeholder="Base URL" onChange={(event) => patchLocalChannel(channel.id, { baseUrl: event.target.value })} /><Input.Password value={channel.apiKey.startsWith("desktop-credential:") ? "" : channel.apiKey} placeholder={channel.apiKey.startsWith("desktop-credential:") ? "密钥已安全保存；留空保留" : "API Key"} onChange={(event) => patchLocalChannel(channel.id, { apiKey: event.target.value || channel.apiKey })} /></>}
                                             <div className="relative flex flex-wrap gap-2 md:flex-nowrap">
                                                 <Button size="small" onClick={() => openLocalModelSelector(channel)}>
                                                     选择
@@ -712,10 +713,10 @@ export function AppConfigModal() {
             </Modal>
             {modelSelectChannel && isWorkflowProtocol(modelSelectChannel.protocol) ? (
                 <Modal title={`${modelSelectChannel.name || "工作流渠道"} · ${modelSelectChannel.protocol === "runninghub" ? "RunningHub" : "ComfyUI"} 工作流`} open width="75vw" centered onCancel={finishWorkflowChannel} footer={<Button type="primary" onClick={finishWorkflowChannel}>完成</Button>} styles={{ body: { maxHeight: "76vh", overflowY: "auto" } }}>
-                    <WorkflowChannelPane key={`${user?.id || "guest"}:${modelSelectChannel.protocol}:${modelSelectChannel.id}`} channel={modelSelectChannel as WorkflowChannelSettings} workflows={workflowEntries} token={token || ""} onChannelChange={(patch) => patchLocalChannel(modelSelectChannel.id, patch)} onBridgeDeleted={(bridgeId) => {
+                    <Suspense fallback={null}><WorkflowChannelPane key={`${user?.id || "guest"}:${modelSelectChannel.protocol}:${modelSelectChannel.id}`} channel={modelSelectChannel as WorkflowChannelSettings} workflows={workflowEntries} token={token || ""} onChannelChange={(patch) => patchLocalChannel(modelSelectChannel.id, patch)} onBridgeDeleted={(bridgeId) => {
                         const current = useConfigStore.getState().config;
                         updateLocalChannels(normalizeLocalChannels(current).map((channel) => channel.protocol === "comfyui" && channel.bridgeId === bridgeId ? { ...channel, bridgeId: "" } : channel));
-                    }} onWorkflowsChange={changePersonalWorkflows} onBeforeTest={syncPersonalWorkflows} />
+                    }} onWorkflowsChange={changePersonalWorkflows} onBeforeTest={syncPersonalWorkflows} /></Suspense>
                 </Modal>
             ) : modelSelectChannel ? (
                 <ChannelModelSelectorModal
@@ -723,6 +724,7 @@ export function AppConfigModal() {
                     channel={modelSelectChannel}
                     parameterTranslation={parameterTranslation}
                     models={modelSelectChannel.models}
+                    disabledModels={modelSelectChannel.disabledModels || []}
                     onCancel={closeLocalModelSelector}
                     onConfirm={confirmLocalModelSelector}
                     onFetchModels={fetchLocalModelList}

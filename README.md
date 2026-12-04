@@ -102,6 +102,7 @@
 ## 技术栈
 
 - 前端：Next.js、React、TypeScript、Tailwind CSS、Ant Design、Zustand、TanStack Query
+- 桌面端：Electron、React、SQLite
 - 后端：Go、Gin、GORM
 - 存储：SQLite、本地 IndexedDB、S3 兼容对象存储、Cloudflare R2  
 - 部署：Docker
@@ -126,6 +127,17 @@ cd web
 bun install
 bun run dev
 ```
+
+Electron 桌面版开发与 Windows 安装包构建：
+
+```bash
+cd web
+bun install
+bun run dev:desktop
+bun run package:desktop
+```
+
+桌面版直接打开本机画布，无需账号，不启动 Go 服务。模型渠道在桌面版的模型配置中管理。详见 [Electron 桌面版](docs/desktop/electron.md)。
 
 本地源码构建运行：
 
@@ -181,6 +193,7 @@ https://infinite-canvas-cpco.onrender.com?apiKey={key}&baseUrl={address}
 ## 文档
 
 - [功能介绍](docs/overview/features.md)
+- [Electron 桌面版](docs/desktop/electron.md)
 - [部署说明](docs/overview/docker.md)
 - [画布节点操作手册](docs/canvas/canvas-node-manual.md)
 - [画布快捷键](docs/canvas/canvas-shortcuts.md)

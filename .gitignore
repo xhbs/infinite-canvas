@@ -9,5 +9,6 @@ data/
 *.log
 *.tsbuildinfo
 web/public/InfiniteCanvas-ComfyBridge*
+/web/release/
 .DS_Store
 .idea

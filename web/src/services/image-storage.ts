@@ -3,10 +3,10 @@
 import localforage from "localforage";
 
 import { nanoid } from "nanoid";
+import { getDesktopMedia, isDesktopApp, listDesktopMediaKeys, removeDesktopMedia, setDesktopMedia } from "@/services/desktop-media-storage";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
 import { readImageMeta } from "@/lib/image-utils";
 import { deleteAnonymousStorageFile, uploadAnonymousStorageFile } from "@/services/anonymous-storage";
-import { getBridgeMedia, putBridgeMedia } from "@/services/canvas-bridge-media";
 import { apiGet } from "@/services/api/request";
 import { comfyOutputStorageKey } from "@/services/api/workflow-generation";
 import { useUserStore } from "@/stores/use-user-store";
@@ -256,6 +256,7 @@ function notifyPreviewChange() {
 }
 
 export async function autoSyncToCloud<T extends { storageKey: string }>(source: string | Blob, upload: () => Promise<T | null>): Promise<T | null> {
+    if (isDesktopApp()) return null;
     const config = await loadStorageConfig().catch(() => null);
     if (!config?.autoSyncAllAssets || (!canUseGlobalStorage(config) && !(config.allowUserProvider && loadUserStorageProvider()))) return null;
     const owner = useUserStore.getState().token;
@@ -285,6 +286,7 @@ export function clearAutoSyncCache(storageKey: string) {
 
 export async function autoSyncImage(url: string, resultId: string, storageKey?: string) {
     if (!url || storageKey) return null;
+    if (isDesktopApp()) return uploadImage(url, { localOnly: true });
     return autoSyncToCloud(`image:${resultId}`, async () => {
         try {
             return await uploadRemoteImageToServer(url, "image");
@@ -345,6 +347,7 @@ export function getProxyUrl(url: string): string {
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
         return url;
     }
+    if (isDesktopApp()) return url;
     try {
         const parsed = new URL(url);
         if (
@@ -378,13 +381,12 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     } else {
         blob = url;
     }
-    if (!options.localOnly) {
+    if (!options.localOnly && !isDesktopApp()) {
         const serverUpload = await maybeUploadImageToServer(blob, options.token);
         if (serverUpload) return serverUpload;
     }
     const storageKey = `image:${nanoid()}`;
-    await store.setItem(storageKey, blob);
-    void putBridgeMedia(storageKey, blob); // canvas-bridge 媒体中继，可选；失败静默
+    if (!await setDesktopMedia(storageKey, blob)) await store.setItem(storageKey, blob);
     const urlObj = URL.createObjectURL(blob);
     objectUrls.set(storageKey, urlObj);
     const meta = await readImageMeta(urlObj);
@@ -428,6 +430,8 @@ export function clearStorageConfigCache() {
 
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
+    // ZIP 导入保留 server: 存储键，桌面应读取导入文件，而不是沿用网页地址。
+    if (isDesktopApp()) return (await resolveLocalImageUrl(storageKey)) || fallback;
     if (storageKey.startsWith("server:webdav:")) {
         const localUrl = await resolveLocalImageUrl(storageKey).catch(() => "");
         if (localUrl) return localUrl;
@@ -463,22 +467,14 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     }
     const localUrl = await resolveLocalImageUrl(storageKey);
     if (localUrl) return localUrl;
-    // canvas-bridge 媒体中继，可选：本地未命中时尝试从本机桥取回并存回本地
-    if (!storageKey.startsWith("server:")) {
-        try {
-            const bridged = await getBridgeMedia(storageKey);
-            if (bridged) return await setImageBlob(storageKey, bridged);
-        } catch {
-            // 静默退回原有 fallback 行为
-        }
-    }
     return fallback;
 }
 
 async function resolveLocalImageUrl(storageKey: string) {
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
+    const desktopMedia = await getDesktopMedia(storageKey);
+    const blob = desktopMedia?.blob || await store.getItem<Blob>(storageKey);
     if (!blob) return "";
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
@@ -532,7 +528,7 @@ async function uploadWebDAVImageDirect(blob: Blob, filename: string, provider: U
 }
 
 async function cacheAnonymousImage(uploaded: UploadedImage, blob: Blob) {
-    await store.setItem(uploaded.storageKey, blob);
+    if (!await setDesktopMedia(uploaded.storageKey, blob)) await store.setItem(uploaded.storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(uploaded.storageKey, url);
     if (uploaded.storageKey.startsWith("server:") && uploaded.url && !uploaded.url.includes("direct=1")) serverUrls.set(uploaded.storageKey.slice("server:".length), uploaded.url);
@@ -552,11 +548,13 @@ function imageExtension(mimeType: string) {
 }
 
 export async function getImageBlob(storageKey: string) {
+    const desktopMedia = await getDesktopMedia(storageKey);
+    if (desktopMedia) return desktopMedia.blob;
     return store.getItem<Blob>(storageKey);
 }
 
 export async function setImageBlob(storageKey: string, blob: Blob) {
-    await store.setItem(storageKey, blob);
+    if (!await setDesktopMedia(storageKey, blob)) await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
@@ -615,7 +613,7 @@ export async function deleteStoredImages(keys: Iterable<string>, ownerToken?: st
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
-            await store.removeItem(key);
+            if (!await removeDesktopMedia([key])) await store.removeItem(key);
             clearAutoSyncCache(key);
         }),
     );
@@ -624,7 +622,9 @@ export async function deleteStoredImages(keys: Iterable<string>, ownerToken?: st
 export async function cleanupUnusedImages(usedData: unknown, storageKeys: ReadonlyMap<string, string> = new Map(), ownerToken?: string) {
     const usedKeys = collectImageStorageKeys(usedData, new Set(), storageKeys);
     const unused = Array.from(new Set(storageKeys.values())).filter((key) => key.startsWith("server:") && !usedKeys.has(key));
-    await store.iterate((_value, key) => {
+    const desktopKeys = await listDesktopMediaKeys("image:");
+    if (desktopKeys) unused.push(...desktopKeys.filter((key) => !usedKeys.has(key)));
+    else await store.iterate((_value, key) => {
         if (!usedKeys.has(key)) unused.push(key);
     });
     await deleteStoredImages(unused, ownerToken);
@@ -765,7 +765,7 @@ async function deleteServerImage(storageKey: string) {
             const url = objectUrls.get(storageKey);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(storageKey);
-            await store.removeItem(storageKey);
+            if (!await removeDesktopMedia([storageKey])) await store.removeItem(storageKey);
             return;
         }
     }
@@ -776,7 +776,7 @@ async function deleteServerImage(storageKey: string) {
         const url = objectUrls.get(storageKey);
         if (url) URL.revokeObjectURL(url);
         objectUrls.delete(storageKey);
-        await store.removeItem(storageKey);
+        if (!await removeDesktopMedia([storageKey])) await store.removeItem(storageKey);
         return;
     }
     const response = await fetch(`/api/v1/files/${encodeURIComponent(id)}`, {
@@ -789,7 +789,7 @@ async function deleteServerImage(storageKey: string) {
     clearAutoSyncCache(storageKey);
 }
 
-function blobToDataUrl(blob: Blob) {
+export function blobToDataUrl(blob: Blob) {
     return new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ""));

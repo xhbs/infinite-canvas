@@ -1,4 +1,5 @@
 import axios from "axios";
+import { requestDesktopApi } from "@/services/desktop-network";
 
 export type ApiParams = Record<string, string | string[] | number | number[] | undefined>;
 
@@ -52,6 +53,25 @@ export async function apiDelete<T>(url: string, token?: string) {
 }
 
 async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
+    if (typeof window !== "undefined" && window.infiniteCanvas) {
+        const query = serializeApiParams(config.params).toString();
+        const response = await requestDesktopApi({
+            path: `${config.url}${query ? `${config.url.includes("?") ? "&" : "?"}${query}` : ""}`,
+            method: config.method,
+            headers: config.headers || {},
+            body: config.data === undefined ? undefined : new TextEncoder().encode(JSON.stringify(config.data)),
+        });
+        const result = response.body.byteLength
+            ? JSON.parse(new TextDecoder().decode(response.body)) as ApiResponse<T>
+            : null;
+        if (!result || typeof result !== "object") {
+            throw new Error(response.status === 404 ? "接口不存在，请确认账号服务地址正确" : "接口返回异常，请稍后重试");
+        }
+        if (response.status < 200 || response.status >= 300 || result.code !== 0) {
+            throw new Error(result.msg || "请求失败");
+        }
+        return result.data;
+    }
     let response;
     try {
         response = await axios.request<ApiResponse<T>>({

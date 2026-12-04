@@ -1,5 +1,3 @@
-import { saveAs } from "file-saver";
-
 import { createZip } from "@/lib/zip";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
@@ -26,7 +24,13 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
 
     const data: CanvasExportFile = { app: "infinite-canvas", version: 3, exportedAt: new Date().toISOString(), projects: exportedProjects };
     const zip = await createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]);
-    saveAs(zip, `${safeFileName(fileName)}.zip`);
+    const suggestedName = `${safeFileName(fileName)}.zip`;
+    if (typeof window !== "undefined" && window.infiniteCanvas) {
+        await window.infiniteCanvas.files.save(suggestedName, new Uint8Array(await zip.arrayBuffer()));
+    } else {
+        const { saveAs } = await import("file-saver");
+        saveAs(zip, suggestedName);
+    }
 }
 
 function collectStorageKeys(value: unknown, keys = new Set<string>()) {

@@ -10,6 +10,7 @@ import { buildApiUrl, localChannelForActiveModel, type AiConfig, type DirectAIPr
 import { directProtocolAdapters } from "./protocols/direct-registry";
 import { isPlainRecord, readPath, readString } from "./protocols/shared";
 import { tokenDanceRecoveryMessage, tokenDanceTaskID } from "./protocols/tokendance";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 import type { DirectProtocolAdapter, DirectVideoResponse } from "./protocols/types";
 
 type DirectRequestBody = Record<string, unknown> | FormData;
@@ -124,17 +125,228 @@ async function prepareDirectRequest(config: AiConfig, provider: DirectAIProvider
     const channel = requireDirectChannel(config);
     const serialized = await serializeDirectBody(body);
     assertSafeDirectBody(serialized.body);
-    const plan = await apiPost<DirectRequestPlan & TokenDanceDirectRequestPlan>("/api/ai/direct-request", {
-        channel: { protocol: channel.protocol, baseUrl: channel.baseUrl },
-        model: config.model || config.videoModel,
-        endpoint,
-        body: serialized.body,
-    });
+    const plan = isDesktopApp()
+        ? prepareDesktopImageRequest(config, provider, endpoint, serialized.body)
+        : await apiPost<DirectRequestPlan & TokenDanceDirectRequestPlan>("/api/ai/direct-request", {
+            channel: { protocol: channel.protocol, baseUrl: channel.baseUrl },
+            model: config.model || config.videoModel,
+            endpoint,
+            body: serialized.body,
+        });
     if (plan.provider !== provider) throw new Error("前后端渠道识别结果不一致");
     const protocol = directProtocolAdapters[provider];
     const replaced = await uploadAndReplaceReferences(config, protocol, plan, serialized.references, channel.apiKey);
     const requestBody = plan.formData ? restoreDirectFormData(replaced) : replaced;
     return { plan, requestBody, apiKey: channel.apiKey, protocol };
+}
+
+function prepareDesktopImageRequest(config: AiConfig, provider: DirectAIProvider, endpoint: "/images/generations" | "/images/edits" | "/videos" | "/audio/speech", value: unknown): DirectRequestPlan & TokenDanceDirectRequestPlan {
+    if (endpoint !== "/images/generations" && endpoint !== "/images/edits") throw new Error("桌面生图工作台仅支持图片生成和编辑请求");
+    const channel = requireDirectChannel(config);
+    const baseUrl = channel.baseUrl.trim();
+    const parsedBaseUrl = new URL(baseUrl);
+    if (!/^https?:$/.test(parsedBaseUrl.protocol) || parsedBaseUrl.username || parsedBaseUrl.password) throw new Error("渠道地址格式错误");
+    const model = config.model || config.imageModel;
+    const payload = directPayloadRecord(value);
+
+    if (provider === "tokendance") {
+        const protocol = "openai:image-generations";
+        return {
+            provider,
+            url: buildApiUrl(baseUrl, endpoint),
+            contentType: "application/json",
+            body: value,
+            protocol,
+            formData: endpoint === "/images/edits",
+        };
+    }
+
+    if (provider === "ark") {
+        return {
+            provider,
+            url: buildApiUrl(baseUrl, endpoint),
+            contentType: "application/json",
+            body: value,
+            formData: endpoint === "/images/edits",
+        };
+    }
+
+    if (provider === "apimart") {
+        const imageReferences = directImageReferences(payload);
+        const requestBody = { ...payload, model, ...(imageReferences.length ? { image_urls: imageReferences } : {}) };
+        ["image", "images", "image_url", "input_url", "input_urls", "input_reference", "input_reference[]", "image_input", "reference_image", "reference_images"].forEach((key) => delete requestBody[key]);
+        normalizeDesktopAPIMartImageBody(requestBody, model);
+        const grokEdit = model.toLowerCase().includes("grok-imagine") && model.toLowerCase().includes("edit");
+        const requestPath = endpoint === "/images/edits" && grokEdit ? "/images/edits" : "/images/generations";
+        return {
+            provider,
+            url: buildApiUrl(baseUrl, requestPath),
+            contentType: "application/json",
+            body: requestBody,
+            uploads: imageReferences.length ? {
+                image: {
+                    url: buildApiUrl(baseUrl, "/uploads/images"),
+                    fileField: "file",
+                    responsePaths: ["url"],
+                },
+            } : undefined,
+        };
+    }
+
+    if (provider === "kie") {
+        const input = { ...payload, model: undefined };
+        delete input.model;
+        ["actual_image_count", "response_format", "stream", "partial_images", "output_compression"].forEach((key) => delete input[key]);
+        const imageReferences = directImageReferences(payload);
+        let referenceField = "";
+        if (imageReferences.length) {
+            const modelName = model.toLowerCase();
+            referenceField = modelName.includes("flux-2") || modelName.includes("gpt-image-2")
+                ? "input_urls"
+                : modelName.includes("nano-banana")
+                    ? "image_input"
+                    : modelName.includes("seedream")
+                        ? "image_urls"
+                        : "image_url";
+            input[referenceField] = referenceField === "image_url" ? imageReferences[0] : imageReferences;
+        }
+        ["image", "images", "image_url", "image_urls", "input_url", "input_urls", "input_reference", "input_reference[]", "image_input", "reference_image", "reference_images"].forEach((key) => {
+            if (key !== referenceField) delete input[key];
+        });
+        const modelName = model.toLowerCase();
+        const seedream = modelName.includes("seedream");
+        const seedreamV4 = seedream && modelName.includes("v4");
+        const namedSeedream = modelName === "bytedance/seedream";
+        if (payload.size) {
+            const ratio = normalizeImageAspectRatio(String(payload.size));
+            if (seedreamV4 || namedSeedream) input.image_size = kieImageSize(ratio);
+            else if (ratio) input.aspect_ratio = ratio;
+            delete input.size;
+        }
+        if (seedreamV4) {
+            const pixelSize = String(payload.size || "").match(/^(\d+)x(\d+)$/i);
+            const maxDimension = pixelSize ? Math.max(Number(pixelSize[1]), Number(pixelSize[2])) : 0;
+            input.image_resolution = maxDimension >= 3500 ? "4K" : maxDimension >= 1700 ? "2K" : maxDimension >= 900 ? "1K" : kieImageResolution(String(payload.quality || ""));
+            delete input.quality;
+            if (payload.n) input.max_images = payload.n;
+            delete input.n;
+        } else {
+            delete input.n;
+        }
+        const qualityResolutionModel = modelName.includes("flux-2") || modelName.includes("gpt-image-2") || modelName.includes("nano-banana") && !modelName.includes("lite");
+        if (qualityResolutionModel) {
+            const pixelSize = String(payload.size || "").match(/^(\d+)x(\d+)$/i);
+            const maxDimension = pixelSize ? Math.max(Number(pixelSize[1]), Number(pixelSize[2])) : 0;
+            input.resolution = maxDimension >= 3500 ? "4K" : maxDimension >= 1700 ? "2K" : maxDimension >= 900 ? "1K" : kieImageResolution(String(payload.quality || ""));
+            delete input.quality;
+        }
+        const requestBody = { model, input };
+        return {
+            provider,
+            url: buildApiUrl(baseUrl, "/jobs/createTask"),
+            contentType: "application/json",
+            body: requestBody,
+            uploads: imageReferences.length ? {
+                image: {
+                    url: "https://kieai.redpandaai.co/api/file-stream-upload",
+                    fileField: "file",
+                    fileNameField: "fileName",
+                    extraFields: { uploadPath: "images/user-uploads" },
+                    responsePaths: ["data.downloadUrl", "data.fileUrl", "data.url"],
+                },
+            } : undefined,
+        };
+    }
+
+    throw new Error(`${channel.name || provider} 的图片协议尚未接入 Electron 桌面版`);
+}
+
+function directPayloadRecord(value: unknown): Record<string, unknown> {
+    if (value instanceof FormData) {
+        const result: Record<string, unknown> = {};
+        for (const [key, item] of value.entries()) {
+            const current = result[key];
+            result[key] = current === undefined ? item : Array.isArray(current) ? [...current, item] : [current, item];
+        }
+        return result;
+    }
+    return isPlainRecord(value) ? { ...value } : {};
+}
+
+function directImageReferences(payload: Record<string, unknown>) {
+    return ["image", "images", "image_url", "image_urls", "input_url", "input_urls", "input_reference", "input_reference[]", "image_input", "reference_image", "reference_images"]
+        .flatMap((key) => {
+            const value = payload[key];
+            return Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+        })
+        .filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
+}
+
+function normalizeImageAspectRatio(value: string) {
+    const normalized = value.trim().toLowerCase().replaceAll("×", "x");
+    const match = normalized.match(/^(\d+(?:\.\d+)?)[x:*](\d+(?:\.\d+)?)$/);
+    if (!match || Number(match[2]) === 0) return normalized === "auto" ? "auto" : "";
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    const divisor = (a: number, b: number): number => b ? divisor(b, a % b) : a;
+    const common = divisor(width, height);
+    return `${width / common}:${height / common}`;
+}
+
+function kieImageSize(ratio: string) {
+    return ({ "1:1": "square_hd", "16:9": "landscape_16_9", "9:16": "portrait_16_9", "4:3": "landscape_4_3", "3:4": "portrait_4_3" } as Record<string, string>)[ratio] || ratio || "square_hd";
+}
+
+function kieImageResolution(value: string) {
+    const normalized = value.trim().toLowerCase();
+    if (["low", "standard", "1k", "1"].includes(normalized)) return "1K";
+    if (["medium", "hd", "2k", "2"].includes(normalized)) return "2K";
+    if (["high", "4k", "4"].includes(normalized)) return "4K";
+    return "2K";
+}
+
+function normalizeDesktopAPIMartImageBody(body: Record<string, unknown>, model: string) {
+    const modelName = model.trim().toLowerCase();
+    const size = String(body.size || body.aspect_ratio || body.image_size || "");
+    const ratio = normalizeImageAspectRatio(size);
+    if (ratio) body.size = ratio;
+    delete body.aspect_ratio;
+    delete body.image_size;
+    const hasResolution = !modelName.includes("gpt-4o-image") && !modelName.includes("gpt-image-1") && !modelName.includes("imagen") && !modelName.includes("z-image") && !modelName.includes("grok-imagine");
+    if (hasResolution) {
+        const explicitResolution = String(body.resolution || body.resolution_name || body.image_resolution || "").trim();
+        const sizeMatch = size.match(/^(\d+)\s*x\s*(\d+)$/i);
+        const maxDimension = sizeMatch ? Math.max(Number(sizeMatch[1]), Number(sizeMatch[2])) : 0;
+        const quality = String(body.quality || "").toLowerCase();
+        const resolution = explicitResolution || (maxDimension >= 3500 ? "4K" : maxDimension >= 1700 ? "2K" : maxDimension >= 900 ? "1K" : quality === "high" ? "4K" : quality === "medium" ? "2K" : quality === "low" ? "1K" : "");
+        const normalizedResolution = resolution.toLowerCase();
+        if (resolution) {
+            body.resolution = ["low", "standard", "1k", "1024", "1024p"].includes(normalizedResolution)
+                ? "1k"
+                : ["medium", "hd", "2k", "2048", "2048p"].includes(normalizedResolution)
+                    ? "2k"
+                    : ["high", "uhd", "4k", "4096", "4096p"].includes(normalizedResolution)
+                        ? "4k"
+                        : normalizedResolution;
+        }
+    } else {
+        delete body.resolution;
+    }
+    delete body.resolution_name;
+    delete body.image_resolution;
+    const noCount = modelName.includes("gemini-3-1") || modelName.includes("gemini-31") || modelName.includes("nano-banana") || modelName.includes("seedream-5-0-pro") || modelName.includes("z-image") || modelName.includes("imagen") || modelName.includes("flux-2");
+    if (noCount) delete body.n;
+    else if (body.n !== undefined) body.n = Number(body.n) || 1;
+    if (modelName.includes("gpt-image-1") || modelName.includes("gpt-image-2") && modelName.includes("official")) {
+        const quality = String(body.quality || "").trim();
+        if (quality) body.quality = quality.toLowerCase();
+        const outputFormat = String(body.output_format || body.format || "").trim().toLowerCase();
+        if (outputFormat) body.output_format = outputFormat === "jpg" ? "jpeg" : outputFormat;
+    } else {
+        delete body.quality;
+        delete body.output_format;
+    }
+    delete body.format;
 }
 
 function requireDirectChannel(config: AiConfig) {

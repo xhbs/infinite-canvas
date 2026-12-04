@@ -7,9 +7,9 @@ import { deleteImagePreviews } from "@/services/image-storage";
 import { listCanvasProjects, saveCanvasProject, syncCanvasProjects } from "@/services/api/canvas-tasks";
 import { fetchUserConfig } from "@/services/api/user-config";
 import { useUserStore } from "@/stores/use-user-store";
-import { deleteAgentSessions, loadAgentSessions, saveAgentSessions } from "../agent/agent-session-storage";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
-import type { CanvasAgentConfig, CanvasAssistantSession, CanvasConnection, CanvasNodeData, CanvasPendingAgentRequest, ViewportTransform } from "../types";
+import { CanvasNodeType, type CanvasAgentConfig, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasPendingAgentRequest, type ViewportTransform } from "../types";
 
 export type CanvasSidePanelState = {
     open: boolean;
@@ -40,6 +40,7 @@ export type CanvasProject = {
 
 type CanvasStore = {
     hydrated: boolean;
+    persistenceError: string | null;
     projects: CanvasProject[];
     createProject: (title?: string, options?: { agentConfig?: CanvasAgentConfig; pendingAgentRequest?: CanvasPendingAgentRequest }) => string;
     importProject: (project: Partial<CanvasProject>) => string;
@@ -60,6 +61,20 @@ let accountCanvasSyncEnabled = false;
 const projectSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProjectSaves = new Map<string, { token: string; project: CanvasProject }>();
 const savingProjects = new Set<string>();
+let desktopSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let desktopSavePromise: Promise<void> = Promise.resolve();
+let desktopPersistedProjectIds = new Set<string>();
+const desktopDeletedProjectIds = new Set<string>();
+let suppressDesktopStorageWrite = false;
+
+function setDesktopPersistenceError(persistenceError: string | null) {
+    suppressDesktopStorageWrite = true;
+    try {
+        useCanvasStore.setState({ persistenceError });
+    } finally {
+        suppressDesktopStorageWrite = false;
+    }
+}
 const projectSyncChannel = typeof window !== "undefined" && "BroadcastChannel" in window
     ? new BroadcastChannel("infinite-canvas:project-sync")
     : null;
@@ -165,21 +180,87 @@ async function reconcileCanvasProjects(
 }
 
 async function separateAgentSessions(projects: CanvasProject[]) {
-    return Promise.all(projects.map(async (project) => {
-        if (project.chatSessions?.length && !(await loadAgentSessions(project.id))) {
-            await saveAgentSessions(project.id, {
-                sessions: project.chatSessions,
-                activeSessionId: project.activeChatId || null,
-            });
+    return projects.map((project) => ({ ...project, chatSessions: [], activeChatId: null }));
+}
+
+function sanitizeDesktopProject(project: CanvasProject): CanvasProject {
+    const nodes = project.nodes.filter((node) => node.type !== CanvasNodeType.Director);
+    const nodeIds = new Set(nodes.map((node) => node.id));
+    return {
+        ...project,
+        nodes,
+        connections: project.connections.filter((connection) => nodeIds.has(connection.fromNodeId) && nodeIds.has(connection.toNodeId)),
+        chatSessions: [],
+        activeChatId: null,
+        agentConfig: null,
+        pendingAgentRequest: undefined,
+        agentPanel: DEFAULT_CANVAS_AGENT_PANEL,
+    };
+}
+
+function trackDesktopProjectDeletions(projects: CanvasProject[]) {
+    const projectIds = new Set(projects.map((project) => project.id));
+    desktopPersistedProjectIds.forEach((id) => {
+        if (!projectIds.has(id)) desktopDeletedProjectIds.add(id);
+    });
+}
+
+function persistDesktopSnapshot(projects: CanvasProject[]) {
+    const projectIds = new Set(projects.map((project) => project.id));
+    const deletedIds = [...desktopDeletedProjectIds];
+    const serializable = projects.map(sanitizeDesktopProject);
+    desktopSavePromise = desktopSavePromise.catch(() => undefined).then(async () => {
+        try {
+            await window.infiniteCanvas.projects.save(serializable, deletedIds);
+            deletedIds.forEach((id) => desktopDeletedProjectIds.delete(id));
+            desktopPersistedProjectIds = projectIds;
+            setDesktopPersistenceError(null);
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : "画布写入本地数据库失败";
+            setDesktopPersistenceError(detail);
+            throw error;
         }
-        const separated = { ...project, chatSessions: [], activeChatId: null };
-        if (project.chatSessions?.length) queueProjectSave(separated);
-        return separated;
-    }));
+    });
+    void desktopSavePromise.catch((error) => console.error("Failed to save local canvas projects", error));
+}
+
+function queueDesktopSave(projects: CanvasProject[]) {
+    trackDesktopProjectDeletions(projects);
+    desktopSaveTimer && clearTimeout(desktopSaveTimer);
+    desktopSaveTimer = setTimeout(() => {
+        desktopSaveTimer = null;
+        persistDesktopSnapshot(projects);
+    }, 350);
+}
+
+export async function flushCanvasPersistence() {
+    if (!isDesktopApp()) return;
+    if (desktopSaveTimer) {
+        clearTimeout(desktopSaveTimer);
+        desktopSaveTimer = null;
+    }
+    const projects = useCanvasStore.getState().projects;
+    trackDesktopProjectDeletions(projects);
+    persistDesktopSnapshot(projects);
+    await desktopSavePromise;
 }
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
+        if (isDesktopApp()) {
+            let projects: CanvasProject[];
+            try {
+                projects = (await window.infiniteCanvas.projects.list()) as CanvasProject[];
+            } catch (error) {
+                setDesktopPersistenceError(error instanceof Error ? error.message : "无法读取本地画布数据库");
+                throw error;
+            }
+            const localProjects = projects.map(sanitizeDesktopProject);
+            desktopPersistedProjectIds = new Set(localProjects.map((project) => project.id));
+            const state = { projects: localProjects };
+            queuedPersistState = state;
+            return { state, version: 0 } as unknown as StorageValue<CanvasStore>;
+        }
         await waitForUserStoreHydration();
         const localValue = await localForageStorage.getItem(name);
         const token = useUserStore.getState().token;
@@ -211,7 +292,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
                     const parsed = {
                         state: nextState,
                         version: 0,
-                    } as StorageValue<CanvasStore>;
+                    } as unknown as StorageValue<CanvasStore>;
                     queuedPersistState = nextState;
                     await localForageStorage.setItem(
                         name,
@@ -228,7 +309,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
                     const parsed = {
                         state: nextState,
                         version: 0,
-                    } as StorageValue<CanvasStore>;
+                    } as unknown as StorageValue<CanvasStore>;
                     queuedPersistState = nextState;
                     await localForageStorage.setItem(
                         name,
@@ -252,6 +333,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
     },
 
     setItem: (name, value) => {
+        if (isDesktopApp() && suppressDesktopStorageWrite) return;
         const nextState = value.state as PersistedCanvasState;
         if (
             queuedPersistState &&
@@ -260,19 +342,24 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             return;
         }
         queuedPersistState = nextState;
+        if (isDesktopApp()) {
+            queueDesktopSave(nextState.projects);
+            return;
+        }
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
             void localForageStorage.setItem(name, JSON.stringify(value));
         }, 400);
     },
-    removeItem: (name) => localForageStorage.removeItem(name),
+    removeItem: (name) => isDesktopApp() ? window.infiniteCanvas.projects.deleteAll() : localForageStorage.removeItem(name),
 };
 
 export const useCanvasStore = create<CanvasStore>()(
     persist(
         (set, get) => ({
             hydrated: false,
+            persistenceError: null,
             projects: [],
             createProject: (title = "未命名画布", options) => {
                 const now = new Date().toISOString();
@@ -303,14 +390,15 @@ export const useCanvasStore = create<CanvasStore>()(
             },
             importProject: (source) => {
                 const now = new Date().toISOString();
-                const chatSessions = (source.chatSessions || []).map((session) => ({ ...session, codexThreadId: undefined, codexServiceId: undefined }));
+                const nodes = (source.nodes || []).filter((node) => !isDesktopApp() || node.type !== CanvasNodeType.Director);
+                const nodeIds = new Set(nodes.map((node) => node.id));
                 const project: CanvasProject = {
                     id: nanoid(),
                     title: source.title || "导入画布",
                     createdAt: source.createdAt || now,
                     updatedAt: now,
-                    nodes: source.nodes || [],
-                    connections: source.connections || [],
+                    nodes,
+                    connections: (source.connections || []).filter((connection) => !isDesktopApp() || nodeIds.has(connection.fromNodeId) && nodeIds.has(connection.toNodeId)),
                     chatSessions: [],
                     activeChatId: null,
                     agentConfig: source.agentConfig || null,
@@ -321,7 +409,6 @@ export const useCanvasStore = create<CanvasStore>()(
                     sidePanel: source.sidePanel || DEFAULT_CANVAS_SIDE_PANEL,
                     agentPanel: source.agentPanel || DEFAULT_CANVAS_AGENT_PANEL,
                 };
-                if (chatSessions.length) void saveAgentSessions(project.id, { sessions: chatSessions, activeSessionId: source.activeChatId || null });
                 set((state) => ({
                     projects: [project, ...state.projects],
                 }));
@@ -350,7 +437,6 @@ export const useCanvasStore = create<CanvasStore>()(
             },
             deleteProjects: (ids) => {
                 cancelProjectSaves(ids);
-                void Promise.all(ids.map(deleteAgentSessions));
                 void deleteImagePreviews(
                     get().projects
                         .filter((project) => ids.includes(project.id))
@@ -384,6 +470,7 @@ export const useCanvasStore = create<CanvasStore>()(
                 }
             },
             syncWithRemote: async (token, syncEnabled) => {
+                if (isDesktopApp()) return;
                 accountCanvasSyncEnabled = syncEnabled;
                 if (!syncEnabled) return;
                 const localProjects = get().projects;
@@ -418,7 +505,7 @@ export const useCanvasStore = create<CanvasStore>()(
             partialize: (state) =>
                 ({
                     projects: state.projects.map((project) => ({ ...project, chatSessions: [], activeChatId: null })),
-                }) as StorageValue<CanvasStore>["state"],
+                }) as unknown as StorageValue<CanvasStore>["state"],
             onRehydrateStorage: () => () => {
                 useCanvasStore.setState({ hydrated: true });
             },

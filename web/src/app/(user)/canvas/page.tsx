@@ -3,9 +3,8 @@
 import "./canvas-glass.css";
 
 import { useRef } from "react";
-import { useRouter } from "next/navigation";
 import { App, Button } from "antd";
-import { Download, FileUp, Layers3, Plus } from "lucide-react";
+import { Download, FileUp, Layers3, Plus, Sparkles } from "lucide-react";
 
 import { readZip } from "@/lib/zip";
 import { setMediaBlob } from "@/services/file-storage";
@@ -16,10 +15,12 @@ import type { CanvasExportFile } from "./export-types";
 import { useCanvasStore } from "./stores/use-canvas-store";
 import { useCanvasUiStore } from "./stores/use-canvas-ui-store";
 import { exportCanvasProjects } from "./utils/canvas-export";
+import { useCanvasDesktopRouter } from "./desktop-router";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
-    const router = useRouter();
+    const router = useCanvasDesktopRouter();
     const inputRef = useRef<HTMLInputElement>(null);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const projects = useCanvasStore((state) => state.projects);
@@ -72,6 +73,7 @@ export default function CanvasPage() {
                         <p className="mt-2 text-sm text-muted-foreground">{projects.length ? `把灵感、草稿和创作过程，收进每一张画布。 · ${projects.length} 个作品` : "从一张空白画布开始，收集灵感、绘制草稿、串起创作过程。"}</p>
                     </div>
                     <div className="flex items-center gap-2">
+                        {isDesktopApp() ? <Button icon={<Sparkles className="size-4" />} onClick={() => router.push("/image")}>生图工作台</Button> : null}
                         {selectedIds.length ? (
                             <>
                                 <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `无限画布-${selectedIds.length}个项目`)}>

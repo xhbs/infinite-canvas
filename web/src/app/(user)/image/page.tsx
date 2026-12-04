@@ -2,6 +2,7 @@
 
 import {
     AlertCircle,
+    ArrowLeft,
     BookOpen,
     Brush,
     CheckSquare,
@@ -58,6 +59,7 @@ import { deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ens
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useStyleStore } from "@/stores/use-style-store";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 import type { GenerationStyle } from "@/services/api/styles";
 import type { ReferenceImage } from "@/types/image";
 import styles from "./image.module.css";
@@ -146,6 +148,7 @@ const logStore = localforage.createInstance({ name: "infinite-canvas", storeName
 const categoryStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_categories" });
 export default function ImagePage() {
     const { message, modal } = App.useApp();
+    const desktop = isDesktopApp();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
@@ -172,8 +175,8 @@ export default function ImagePage() {
     const styles = useStyleStore((state) => state.styles);
     const stylesLoadedFor = useStyleStore((state) => state.loadedFor);
     const loadStyles = useStyleStore((state) => state.load);
-    const selectedStyle = stylesLoadedFor === token ? styles.find((style) => style.id === selectedStyleId && (style.appliesTo === "image" || style.appliesTo === "both")) : undefined;
-    useEffect(() => { if (token) void loadStyles().catch(() => undefined); }, [loadStyles, token]);
+    const selectedStyle = !desktop && stylesLoadedFor === token ? styles.find((style) => style.id === selectedStyleId && (style.appliesTo === "image" || style.appliesTo === "both")) : undefined;
+    useEffect(() => { if (!desktop && token) void loadStyles().catch(() => undefined); }, [desktop, loadStyles, token]);
     useEffect(() => {
         if (!isUserReady) return;
         const key = `infinite-canvas:image-style:${userId || "guest"}`;
@@ -201,7 +204,7 @@ export default function ImagePage() {
     const effectiveConfigRef = useRef(effectiveConfig);
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
-    const canGenerate = Boolean(prompt.trim() || config.imageWorkflowRef);
+    const canGenerate = Boolean(prompt.trim() || (!desktop && config.imageWorkflowRef));
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const pendingLogCount = logs.filter((log) => log.status === "生成中" && log.task && !log.images.length).length;
@@ -1086,7 +1089,7 @@ export default function ImagePage() {
         setPreviewLog(log);
         setPrompt(log.prompt);
         setReferences(log.references || []);
-        updateConfig("imageWorkflowRef", log.providerWorkflowRef);
+        if (!desktop) updateConfig("imageWorkflowRef", log.providerWorkflowRef);
         const nextModel = log.config.imageModel || log.model;
         const nextChannelId = resolveImageChannelId(effectiveConfig, nextModel, imageTaskChannelId(log.task), log.config.imageChannelId, log.config.activeChannelId);
         if (nextModel) updateConfig("imageModel", nextModel);
@@ -1109,7 +1112,8 @@ export default function ImagePage() {
         message.success("提示词已复制");
     };
 
-    const buildRequestSnapshot = ({ promptText = prompt, referenceItems = references, taskCount = generationCount, configOverride, workflowRef = config.imageWorkflowRef, style = selectedStyle }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig>; workflowRef?: WorkflowRef | null; style?: RequestSnapshot["style"] } = {}) => {
+    const buildRequestSnapshot = ({ promptText = prompt, referenceItems = references, taskCount = generationCount, configOverride, workflowRef = desktop ? null : config.imageWorkflowRef, style = selectedStyle }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig>; workflowRef?: WorkflowRef | null; style?: RequestSnapshot["style"] } = {}) => {
+        if (desktop) workflowRef = null;
         const text = promptText.trim();
         if (!text && !workflowRef) {
             message.error("请输入生图提示词");
@@ -1254,10 +1258,15 @@ export default function ImagePage() {
 
     return (
         <div className={`${styles.page} fx-ambient-stage flex h-full flex-col overflow-hidden`}>
+            {desktop ? <header className="flex h-12 shrink-0 items-center border-b border-[var(--glass-border)] px-4">
+                <Button type="text" icon={<ArrowLeft className="size-4" />} onClick={() => { window.location.hash = "/canvas" }}>返回画布</Button>
+                <span className="ml-3 text-sm font-medium text-muted-foreground">生图工作台</span>
+            </header> : null}
             <main className={`${styles.layout} ${workbenchLayout === "side" ? "grid grid-cols-1 lg:grid-cols-[minmax(340px,390px)_minmax(0,1fr)]" : "relative flex flex-col"} min-h-0 flex-1 gap-3 overflow-y-auto p-3 lg:overflow-hidden`}>
                 {workbenchLayout === "side" ? (
                     <>
                         <WorkbenchPanel
+                            desktop={desktop}
                             layout="side"
                             currentLayout={workbenchLayout}
                             prompt={prompt}
@@ -1353,6 +1362,7 @@ export default function ImagePage() {
                             onRetry={retryResult}
                         />
                         <WorkbenchPanel
+                            desktop={desktop}
                             layout="bottom"
                             currentLayout={workbenchLayout}
                             prompt={prompt}
@@ -1380,7 +1390,7 @@ export default function ImagePage() {
                     </>
                 )}
             </main>
-            <button
+            {!desktop ? <button
                 ref={workflowButtonRef}
                 type="button"
                 className="fixed z-50 inline-flex touch-none select-none items-center gap-2 rounded-full border border-[var(--glass-border)] bg-[var(--glass-surface-strong)] px-4 py-3 text-sm font-semibold text-foreground shadow-[var(--glass-shadow)] ring-1 ring-[var(--glass-highlight)] backdrop-blur-[var(--glass-blur-strong)] transition-[transform,border-color,box-shadow] duration-[var(--motion-base)] hover:-translate-y-0.5 hover:border-[var(--brand-accent)]/45"
@@ -1403,8 +1413,8 @@ export default function ImagePage() {
                 <span className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-[var(--brand-accent)]" />
                 <WandSparkles className="size-4 text-[var(--brand-accent)]" />
                 工作流
-            </button>
-            <Drawer title="创作工作流" placement="right" size="min(1120px, 92vw)" open={workflowDrawerOpen}  onClose={() => setWorkflowDrawerOpen(false)} styles={{ body: { padding: 0 } }} destroyOnHidden={false}>
+            </button> : null}
+            {!desktop ? <Drawer title="创作工作流" placement="right" size="min(1120px, 92vw)" open={workflowDrawerOpen}  onClose={() => setWorkflowDrawerOpen(false)} styles={{ body: { padding: 0 } }} destroyOnHidden={false}>
                 <CreativeWorkflowWorkspace
                     embedded
                     hideTaskList
@@ -1421,7 +1431,7 @@ export default function ImagePage() {
                         })();
                     }}
                 />
-            </Drawer>
+            </Drawer> : null}
             <input
                 ref={fileInputRef}
                 type="file"
@@ -1433,8 +1443,8 @@ export default function ImagePage() {
                     event.target.value = "";
                 }}
             />
-            <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
-            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
+            {!desktop ? <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} /> : null}
+            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" localOnly={desktop} onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
             {maskEditTarget ? (
                 <CanvasNodeMaskEditDialog
                     dataUrl={maskEditTarget.image.dataUrl}
@@ -1463,6 +1473,7 @@ const quickQualityOptions = [
 ];
 
 function WorkbenchPanel({
+    desktop,
     layout,
     currentLayout,
     prompt,
@@ -1487,6 +1498,7 @@ function WorkbenchPanel({
     onGenerate,
     uploadingCount,
 }: {
+    desktop: boolean;
     layout: WorkbenchLayout;
     currentLayout: WorkbenchLayout;
     prompt: string;
@@ -1531,8 +1543,8 @@ function WorkbenchPanel({
                             />
                             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                                 <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
-                                <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
-                                <StyleSelector type="image" value={selectedStyleId} onChange={onStyleChange} />
+                                {!desktop ? <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} /> : null}
+                                {!desktop ? <StyleSelector type="image" value={selectedStyleId} onChange={onStyleChange} /> : null}
                                 <Button title="我的素材" icon={<FolderPlus className="size-4" />} onClick={onOpenAssetPicker} />
                                 <Button
                                     title="参数配置"
@@ -1554,8 +1566,7 @@ function WorkbenchPanel({
                                     value={model}
                                     capability="image"
                                     channelId={config.imageChannelId}
-                                    workflowRef={config.imageWorkflowRef}
-                                    onWorkflowChange={(value) => updateConfig("imageWorkflowRef", value)}
+                                    {...(!desktop ? { workflowRef: config.imageWorkflowRef, onWorkflowChange: (value: typeof config.imageWorkflowRef) => updateConfig("imageWorkflowRef", value) } : {})}
                                     onChange={(value, channelId) => {
                                         updateConfig("imageModel", value);
                                         if (channelId) updateConfig("imageChannelId", channelId);
@@ -1610,8 +1621,8 @@ function WorkbenchPanel({
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPastePrompt}>读取剪贴板</Button>
                             <Button size="small" icon={<Trash2 className="size-3.5" />} onClick={onClearPrompt}>清空</Button>
-                            <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={onOpenPromptLibrary}>提示词库</Button>
-                            <StyleSelector type="image" value={selectedStyleId} onChange={onStyleChange} />
+                            {!desktop ? <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={onOpenPromptLibrary}>提示词库</Button> : null}
+                            {!desktop ? <StyleSelector type="image" value={selectedStyleId} onChange={onStyleChange} /> : null}
                             <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={onOpenAssetPicker}>我的素材</Button>
                         </div>
                         <Input.TextArea value={prompt} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder="描述画面主体、风格、构图、光线和用途" />
@@ -1634,7 +1645,7 @@ function WorkbenchPanel({
                 </section>
 
                 <div className="space-y-3">
-                    <GenerationSettings config={config} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
+                    <GenerationSettings desktop={desktop} config={config} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
                 </div>
             </div>
             <div className="sticky bottom-0 z-10 shrink-0 border-t border-[var(--glass-border)] bg-[var(--glass-surface-strong)]/90 p-4 backdrop-blur-md">
@@ -2020,7 +2031,7 @@ function CategoryCard({
     );
 }
 
-function GenerationSettings({ config, model, updateConfig, openConfigDialog }: { config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
+function GenerationSettings({ desktop, config, model, updateConfig, openConfigDialog }: { desktop: boolean; config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     return (
@@ -2030,7 +2041,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
                     <span className="font-medium text-sm">模型</span>
                 </div>
                 <div className="space-y-2 border-t border-[var(--glass-border)] p-3">
-                    <ModelPicker config={config} value={model} capability="image" channelId={config.imageChannelId} workflowRef={config.imageWorkflowRef} onWorkflowChange={(value) => updateConfig("imageWorkflowRef", value)} onChange={(value, channelId) => { updateConfig("imageModel", value); if (channelId) updateConfig("imageChannelId", channelId); }} fullWidth onMissingConfig={() => openConfigDialog(false)} />
+                    <ModelPicker config={config} value={model} capability="image" channelId={config.imageChannelId} {...(!desktop ? { workflowRef: config.imageWorkflowRef, onWorkflowChange: (value: typeof config.imageWorkflowRef) => updateConfig("imageWorkflowRef", value) } : {})} onChange={(value, channelId) => { updateConfig("imageModel", value); if (channelId) updateConfig("imageChannelId", channelId); }} fullWidth onMissingConfig={() => openConfigDialog(false)} />
                     <div className="flex items-center justify-between gap-3 pt-1">
                         <div className="text-xs opacity-75">接口模式</div>
                         <Segmented
@@ -2077,7 +2088,7 @@ function ResultImageCard({
         <div className="fx-glass-card overflow-hidden rounded-xl border border-[var(--glass-border)] bg-[var(--glass-surface-subtle)] shadow-[var(--glass-shadow-soft)]">
             <div className="relative aspect-[4/3] bg-muted/60">
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    {!image.storageKey?.startsWith("server:") ? <Tag className="m-0 text-[10px]" color="gold">临时URL</Tag> : null}
+                    {!image.storageKey?.startsWith("server:") ? <Tag className="m-0 text-[10px]" color="gold">{isDesktopApp() ? "本地图片" : "临时URL"}</Tag> : null}
                     <Tag className="m-0 text-[10px]" color="blue">新生成</Tag>
                 </div>
                 <ReferenceThumbnailOverlay references={result.references} className="left-1.5 top-1.5" />
@@ -2093,7 +2104,7 @@ function ResultImageCard({
                     <span>{formatDuration(image.durationMs)}</span>
                 </div>
                 <div className="flex shrink-0 gap-1">
-                    <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={image.storageKey?.startsWith("server:")} onClick={() => onSync(image)} />
+                    {!isDesktopApp() ? <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={image.storageKey?.startsWith("server:")} onClick={() => onSync(image)} /> : null}
                     <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)} />
                     <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)} />
                     <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(image, index)} />
@@ -2267,7 +2278,7 @@ function HistoryLogCard({
                     {selected ? <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} onClick={onDelete} /> : null}
                 </div>
                 <div className="absolute right-1.5 top-1.5 z-10 flex gap-1">
-                    {firstImage && !firstImage.storageKey?.startsWith("server:") ? <Tag className="m-0 text-[10px]" color="gold">临时URL</Tag> : null}
+                    {firstImage && !firstImage.storageKey?.startsWith("server:") ? <Tag className="m-0 text-[10px]" color="gold">{isDesktopApp() ? "本地图片" : "临时URL"}</Tag> : null}
                     <Tag className="m-0 text-[10px]" color={log.status === "生成中" ? "processing" : log.failCount ? "red" : "blue"}>
                         {log.status === "生成中" ? "生成中" : log.failCount ? `失败 ${log.failCount}` : "成功"}
                     </Tag>
@@ -2371,7 +2382,7 @@ function HistoryLogCard({
                 </div>
                 {firstImage ? (
                     <div className="flex shrink-0 gap-1">
-                        <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={firstImage.storageKey?.startsWith("server:")} onClick={() => closeThen(() => onSync(firstImage))} />
+                        {!isDesktopApp() ? <Button size="small" title="同步到云端存储" icon={<CloudUpload className="size-3.5" />} loading={syncing} disabled={firstImage.storageKey?.startsWith("server:")} onClick={() => closeThen(() => onSync(firstImage))} /> : null}
                         <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => closeThen(() => void onSaveAsset(firstImage, index))} />
                         <Button size="small" icon={<PenLine className="size-3.5" />} onClick={() => closeThen(() => void onEdit(firstImage, index))} />
                         <Button size="small" icon={<Download className="size-3.5" />} onClick={() => closeThen(() => onDownload(firstImage, index))} />

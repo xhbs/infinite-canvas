@@ -1,4 +1,4 @@
-import { firstString, normalizeDirectStatus, readDirectError, readPath, readString } from "./shared";
+import { firstString, normalizeDirectStatus, readDirectError, readPath, readString, uniqueHTTPURLs } from "./shared";
 import type { DirectProtocolAdapter } from "./types";
 
 export const arkDirectProtocol: DirectProtocolAdapter = {
@@ -6,6 +6,15 @@ export const arkDirectProtocol: DirectProtocolAdapter = {
     readTaskId: (payload) => readString(readPath(payload, "id")),
     readCreatedVideoStatus: (payload) => normalizeDirectStatus(readString(readPath(payload, "status"))),
     readError: readDirectError,
+    readCreatedImageURLs(payload) {
+        const data = readPath(payload, "data");
+        if (!Array.isArray(data)) return [];
+        return data.flatMap((item) => {
+            const url = readString(readPath(item, "url"));
+            const base64 = readString(readPath(item, "b64_json"));
+            return url ? [url] : base64 ? [`data:image/png;base64,${base64}`] : [];
+        }).filter((url) => url.startsWith("data:") || uniqueHTTPURLs([url]).length > 0);
+    },
     readImagePoll: () => ({ urls: [], done: false, error: "火山方舟渠道不支持图片任务" }),
     readVideoPoll(payload, pollId, model) {
         const videoUrl = readString(readPath(payload, "content.video_url"));

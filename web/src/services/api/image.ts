@@ -1251,21 +1251,19 @@ export async function fetchImageModels(config: AiConfig) {
         "doubao-seedance-2.0-mini",
         "doubao-seedance-1.5-pro",
     ];
-    try {
-        const response = await axios.get<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(buildApiUrl(config.baseUrl, "/models"), {
-            headers: {
-                Authorization: `Bearer ${config.apiKey}`,
-                ...modelChannelAttributionHeaders(channel?.protocol || ""),
-            },
-            timeout: IMAGE_REQUEST_TIMEOUT_SECONDS * 1000,
-        });
-        return (response.data.data || [])
-            .map((model) => model.id)
-            .filter((id): id is string => Boolean(id))
-            .sort((a, b) => a.localeCompare(b));
-    } catch (error) {
-        throw new Error(readAxiosError(error, "读取模型失败"));
-    }
+    const response = await fetch(buildApiUrl(config.baseUrl, "/models"), {
+        headers: {
+            Authorization: `Bearer ${config.apiKey}`,
+            ...modelChannelAttributionHeaders(channel?.protocol || ""),
+        },
+        signal: AbortSignal.timeout(IMAGE_REQUEST_TIMEOUT_SECONDS * 1000),
+    });
+    const payload = await response.json().catch(() => ({})) as { data?: Array<{ id?: string }>; error?: { message?: string }; msg?: string };
+    if (!response.ok) throw new Error(payload.msg || payload.error?.message || `读取模型失败：${response.status}`);
+    return (payload.data || [])
+        .map((model) => model.id)
+        .filter((id): id is string => Boolean(id))
+        .sort((a, b) => a.localeCompare(b));
 }
 
 async function requestGeminiImageSingle(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams): Promise<GeneratedImage[]> {
