@@ -97,6 +97,8 @@ export type CanvasAnnotationDocument = {
     currentVersionId: string;
 };
 
+export type CanvasAnnotationImageSnapshot = { id: string; storageKey?: string; url?: string; mimeType: string; versionId?: string };
+
 export type CanvasNodeMetadata = {
     content?: string;
     groupId?: string;
@@ -160,6 +162,9 @@ export type CanvasNodeMetadata = {
     storageKey?: string;
     annotationDocument?: CanvasAnnotationDocument;
     annotations?: CanvasDraftElement[];
+    annotationImageSnapshots?: CanvasAnnotationImageSnapshot[];
+    annotationFirstFrameSnapshot?: CanvasAnnotationImageSnapshot;
+    annotationLastFrameSnapshot?: CanvasAnnotationImageSnapshot;
     annotationStatus?: "ready" | "processing" | "error";
     annotationError?: string;
     mimeType?: string;

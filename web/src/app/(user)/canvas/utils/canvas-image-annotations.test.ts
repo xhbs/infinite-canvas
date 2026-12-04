@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { deflateSync, inflateSync } from "node:zlib";
 
 import type { CanvasAnnotationDocument, CanvasDraftElement, CanvasNodeData } from "../types";
-import { annotationCompositionPlan, annotationDocumentForNode, annotationElements, createAnnotationVersion, drawAnnotation, renderAnnotatedImage, type AnnotationCanvas, type AnnotationRenderRuntime } from "./canvas-image-annotations.ts";
-import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, setCanvasImageAnnotationReadiness } from "../../../../services/canvas-image-annotation-guard.ts";
+import { annotationCompositionPlan, annotationDocumentForNode, annotationElements, createAnnotationVersion, currentAnnotationVersion, drawAnnotation, renderAnnotatedImage, type AnnotationCanvas, type AnnotationRenderRuntime } from "./canvas-image-annotations.ts";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, canvasImageReferenceCandidates, setCanvasImageAnnotationReadiness } from "../../../../services/canvas-image-annotation-guard.ts";
 
 function element(id: string): CanvasDraftElement {
     return { id, type: "pencil", x: 5, y: 8, points: [{ x: 5, y: 8 }, { x: 12, y: 18 }], color: "#ff0000", size: 4, opacity: 100 };
@@ -87,6 +88,30 @@ test("legacy blob URLs are not persisted as original-image references", () => {
     });
 });
 
+test("legacy annotations keep their old text scale and become an effective historical version", () => {
+    const node = {
+        id: "legacy-image",
+        type: "image",
+        title: "图片",
+        position: { x: 0, y: 0 },
+        width: 80,
+        height: 40,
+        metadata: { content: "https://fixture/original.png", storageKey: "image:original", mimeType: "image/png", naturalWidth: 80, naturalHeight: 40, annotations: [{ ...element("legacy"), type: "text" as const, text: "旧文字", size: 24 }] },
+    } satisfies CanvasNodeData;
+    const document = annotationDocumentForNode(node);
+    assert.equal(document.currentVersionId, "version-legacy");
+    assert.deepEqual(annotationElements(document, currentAnnotationVersion(document))[0], { ...element("legacy"), type: "text", text: "旧文字", size: 24 });
+    const calls: unknown[][] = [];
+    const context = {
+        save: () => calls.push(["save"]), restore: () => calls.push(["restore"]), fillText: (...args: unknown[]) => calls.push(["fillText", ...args]),
+        set font(value: string) { calls.push(["font", value]); }, set textBaseline(value: CanvasTextBaseline) { calls.push(["baseline", value]); },
+        globalAlpha: 1, globalCompositeOperation: "source-over" as GlobalCompositeOperation, strokeStyle: "#000", fillStyle: "#000", lineWidth: 1, lineCap: "round" as CanvasLineCap, lineJoin: "round" as CanvasLineJoin,
+    };
+    drawAnnotation(context as unknown as CanvasRenderingContext2D, annotationElements(document, currentAnnotationVersion(document))[0]);
+    assert.deepEqual(calls.filter(([name]) => name === "font"), [["font", "24px sans-serif"]]);
+    assert.deepEqual(calls.filter(([name]) => name === "baseline"), [["baseline", "top"]]);
+});
+
 test("active vector elements draw in batch order with their original pixel coordinates", () => {
     const first = createAnnotationVersion(documentFixture(), [], [element("a")], undefined, () => "a");
     assert.ok(first);
@@ -124,6 +149,12 @@ test("malformed active batch and in-flight or failed references fail closed", ()
     assert.doesNotThrow(() => assertCanvasImageAnnotationReady({ id: "node-1" }));
 });
 
+test("ready annotated references treat the version storage key as authoritative", () => {
+    const candidates = canvasImageReferenceCandidates({ id: "img", storageKey: "image:effective-v2", dataUrl: "https://fixture/original.png", annotationStatus: "ready" }, "", "blob:effective-cache", "/api/files/original/content");
+    assert.deepEqual(candidates, ["blob:effective-cache"]);
+    assert.deepEqual(canvasImageReferenceCandidates({ storageKey: "image:missing", dataUrl: "https://fixture/original.png", annotationStatus: "ready" }, "", "", ""), []);
+});
+
 test("production image renderer composites source and active marks into the same persisted pixel payload", async () => {
     const pixels = new Uint8ClampedArray(12 * 10 * 4);
     let currentX = 0;
@@ -147,7 +178,7 @@ test("production image renderer composites source and active marks into the same
         width: 0,
         height: 0,
         getContext: () => context as unknown as CanvasRenderingContext2D,
-        toBlob: (callback) => callback(new Blob([pixels], { type: "image/png" })),
+        toBlob: (callback) => callback(new Blob([encodePng(12, 10, pixels)], { type: "image/png" })),
     };
     const sourcePixels = new Uint8ClampedArray(12 * 10 * 4);
     for (let offset = 0; offset < sourcePixels.length; offset += 4) sourcePixels.set([24, 48, 72, 255], offset);
@@ -159,12 +190,44 @@ test("production image renderer composites source and active marks into the same
     stored.set("image:effective", rendered.blob);
     const reopenedBlob = stored.get("image:effective");
     assert.ok(reopenedBlob);
-    const reopenedPixels = new Uint8ClampedArray(await reopenedBlob.arrayBuffer());
+    const reopenedPixels = decodePng(new Uint8Array(await reopenedBlob.arrayBuffer()));
     assert.equal(rendered.width, 12);
     assert.equal(rendered.height, 10);
     assert.deepEqual(Array.from(reopenedPixels.slice(0, 4)), [24, 48, 72, 255]);
     assert.deepEqual(Array.from(reopenedPixels.slice((5 * 12 + 4) * 4, (5 * 12 + 4) * 4 + 4)), [255, 0, 0, 255]);
 });
+
+function encodePng(width: number, height: number, rgba: Uint8ClampedArray) {
+    const scanlines = new Uint8Array(height * (width * 4 + 1));
+    for (let row = 0; row < height; row++) scanlines.set(rgba.slice(row * width * 4, (row + 1) * width * 4), row * (width * 4 + 1) + 1);
+    const signature = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const chunk = (type: string, data: Uint8Array) => {
+        const typeBytes = new TextEncoder().encode(type);
+        const bytes = new Uint8Array(12 + data.length);
+        new DataView(bytes.buffer).setUint32(0, data.length);
+        bytes.set(typeBytes, 4); bytes.set(data, 8);
+        new DataView(bytes.buffer).setUint32(bytes.length - 4, crc32(bytes.slice(4, bytes.length - 4)));
+        return bytes;
+    };
+    const header = new Uint8Array(13); const view = new DataView(header.buffer); view.setUint32(0, width); view.setUint32(4, height); header.set([8, 6, 0, 0, 0], 8);
+    const compressed = new Uint8Array(deflateSync(scanlines));
+    const output = new Uint8Array(signature.length + chunk("IHDR", header).length + chunk("IDAT", compressed).length + chunk("IEND", new Uint8Array()).length);
+    let offset = 0; for (const part of [signature, chunk("IHDR", header), chunk("IDAT", compressed), chunk("IEND", new Uint8Array())]) { output.set(part, offset); offset += part.length; }
+    return output;
+}
+
+function decodePng(bytes: Uint8Array) {
+    let offset = 8; let compressed = new Uint8Array(); let width = 0; let height = 0;
+    while (offset < bytes.length) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset + offset); const length = view.getUint32(0); const type = new TextDecoder().decode(bytes.slice(offset + 4, offset + 8)); const data = bytes.slice(offset + 8, offset + 8 + length);
+        if (type === "IHDR") { width = view.getUint32(8); height = view.getUint32(12); }
+        if (type === "IDAT") { const next = new Uint8Array(compressed.length + data.length); next.set(compressed); next.set(data, compressed.length); compressed = next; }
+        offset += length + 12;
+    }
+    const raw = new Uint8Array(inflateSync(compressed)); const rgba = new Uint8Array(width * height * 4); for (let row = 0; row < height; row++) rgba.set(raw.slice(row * (width * 4 + 1) + 1, row * (width * 4 + 1) + 1 + width * 4), row * width * 4); return rgba;
+}
+
+function crc32(bytes: Uint8Array) { let crc = 0xffffffff; for (const value of bytes) { crc ^= value; for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0); } return (crc ^ 0xffffffff) >>> 0; }
 
 test("reference request gates block image, video-frame, workflow and assistant submissions while saving", async () => {
     let submissions = 0;

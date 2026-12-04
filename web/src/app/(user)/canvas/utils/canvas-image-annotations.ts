@@ -2,13 +2,13 @@ import type { CanvasAnnotationDocument, CanvasAnnotationVersion, CanvasDraftElem
 
 export function annotationDocumentForNode(node: CanvasNodeData): CanvasAnnotationDocument {
     const existing = node.metadata?.annotationDocument;
-    if (existing) return existing;
+    if (existing) return { ...existing, source: { ...existing.source, content: existing.source.storageKey || existing.source.content.startsWith("blob:") || existing.source.content.startsWith("data:") ? "" : existing.source.content } };
     const elements = node.metadata?.annotations || [];
     const batchId = "legacy-annotations";
-    const versionId = "version-0";
+    const versionId = elements.length ? "version-legacy" : "version-0";
     return {
         source: {
-            content: node.metadata?.content?.startsWith("blob:") ? "" : node.metadata?.content || "",
+            content: node.metadata?.storageKey || node.metadata?.content?.startsWith("blob:") || node.metadata?.content?.startsWith("data:") ? "" : node.metadata?.content || "",
             storageKey: node.metadata?.storageKey,
             mimeType: node.metadata?.mimeType,
             width: node.metadata?.naturalWidth,
@@ -16,22 +16,39 @@ export function annotationDocumentForNode(node: CanvasNodeData): CanvasAnnotatio
             bytes: node.metadata?.bytes,
         },
         batches: elements.length ? [{ id: batchId, createdAt: "", elements }] : [],
-        versions: [{ id: versionId, createdAt: "", activeBatchIds: elements.length ? [batchId] : [], summary: "原图" }],
+        versions: elements.length
+            ? [{ id: "version-0", createdAt: "", activeBatchIds: [], summary: "原图" }, { id: versionId, createdAt: "", activeBatchIds: [batchId], summary: "已有标注" }]
+            : [{ id: versionId, createdAt: "", activeBatchIds: [], summary: "原图" }],
         currentVersionId: versionId,
     };
 }
 
 export function currentAnnotationVersion(document: CanvasAnnotationDocument) {
-    return document.versions.find((version) => version.id === document.currentVersionId) || document.versions[0];
+    if (!Array.isArray(document.versions) || !document.versions.length) throw new Error("标注版本历史无效，无法恢复");
+    const version = document.versions.find((item) => item.id === document.currentVersionId);
+    if (!version) throw new Error("当前标注版本不存在，无法恢复");
+    if (!Array.isArray(version.activeBatchIds) || !version.activeBatchIds.every((id) => typeof id === "string")) throw new Error("当前标注版本数据无效，无法恢复");
+    return version;
 }
 
 export function annotationElements(document: CanvasAnnotationDocument, version: CanvasAnnotationVersion) {
+    if (!Array.isArray(document.batches) || !Array.isArray(version.activeBatchIds)) throw new Error("标注批次数据无效，无法恢复");
     const batches = new Map(document.batches.map((batch) => [batch.id, batch]));
     return version.activeBatchIds.flatMap((id) => {
         const batch = batches.get(id);
         if (!batch) throw new Error(`标注版本引用了不存在的批次：${id}`);
+        if (!Array.isArray(batch.elements)) throw new Error(`标注批次数据无效：${id}`);
+        batch.elements.forEach(validateAnnotationElement);
         return batch.elements;
     });
+}
+
+function validateAnnotationElement(element: CanvasDraftElement) {
+    const validTypes = new Set(["pencil", "marker", "eraser", "line", "arrow", "rectangle", "ellipse", "text"]);
+    if (!element || !validTypes.has(element.type) || typeof element.id !== "string" || !element.id || !Number.isFinite(element.x) || !Number.isFinite(element.y) || !Number.isFinite(element.size) || element.size <= 0 || !Number.isFinite(element.opacity)) throw new Error("标注元素数据无效，无法恢复");
+    if (element.points && (!Array.isArray(element.points) || element.points.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y)))) throw new Error("标注坐标无效，无法恢复");
+    if ((element.endX !== undefined && !Number.isFinite(element.endX)) || (element.endY !== undefined && !Number.isFinite(element.endY))) throw new Error("标注坐标无效，无法恢复");
+    if (element.type === "text" && typeof element.text !== "string") throw new Error("标注文字无效，无法恢复");
 }
 
 export function annotationCompositionPlan(document: CanvasAnnotationDocument, version: CanvasAnnotationVersion) {
@@ -118,8 +135,9 @@ export function drawAnnotation(context: CanvasRenderingContext2D, element: Canva
     context.lineCap = "round";
     context.lineJoin = "round";
     if (element.type === "text") {
-        context.font = `${element.size * 2}px sans-serif`;
-        (element.text || "").split("\n").forEach((line, index) => context.fillText(line, element.x, element.y + index * element.size * 2.4));
+        context.font = `${element.size}px sans-serif`;
+        context.textBaseline = "top";
+        (element.text || "").split("\n").forEach((line, index) => context.fillText(line, element.x, element.y + index * element.size * 1.2));
     } else if (element.points?.length) {
         context.beginPath();
         context.moveTo(element.points[0].x, element.points[0].y);

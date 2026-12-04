@@ -1,8 +1,10 @@
 import { saveAs } from "file-saver";
 
 import { createZip } from "@/lib/zip";
-import { getMediaBlob } from "@/services/file-storage";
-import { getImageBlob } from "@/services/image-storage";
+import { getMediaBlob, resolveMediaUrl } from "@/services/file-storage";
+import { getImageBlob, getProxyUrl, resolveImageUrl } from "@/services/image-storage";
+import { assertCanvasImageAnnotationsReady } from "@/services/canvas-image-annotation-guard";
+import { CanvasNodeType } from "../types";
 import type { CanvasExportAsset, CanvasExportFile } from "../export-types";
 import type { CanvasProject } from "../stores/use-canvas-store";
 
@@ -10,11 +12,21 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     const zipFiles: { name: string; data: BlobPart }[] = [];
     const exportedProjects = await Promise.all(
         projects.map(async (project) => {
+            const imageNodes = project.nodes.filter((node) => node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama || node.type === CanvasNodeType.Draft && node.metadata?.draft?.completed);
+            assertCanvasImageAnnotationsReady(imageNodes.map((node) => ({ id: node.id, storageKey: node.metadata?.storageKey, dataUrl: node.metadata?.content, annotationStatus: node.metadata?.annotationStatus })));
+            const imageStorageKeys = new Set(imageNodes.flatMap((node) => [node.metadata?.storageKey, node.metadata?.annotationDocument?.source.storageKey].filter((key): key is string => Boolean(key))));
             const files: CanvasExportAsset[] = [];
             await Promise.all(
                 collectStorageKeys(project).map(async (storageKey) => {
-                    const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
-                    if (!blob) return;
+                    let blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+                    if (!blob) {
+                        const url = imageStorageKeys.has(storageKey) ? await resolveImageUrl(storageKey, "") : await resolveMediaUrl(storageKey, "");
+                        if (url) {
+                            const response = await fetch(getProxyUrl(url));
+                            if (response.ok) blob = await response.blob();
+                        }
+                    }
+                    if (!blob) throw new Error(`导出失败：找不到媒体文件 ${storageKey}`);
                     const path = `projects/${project.id}/files/${safeFileName(storageKey)}.${fileExtension(blob.type, storageKey)}`;
                     files.push({ storageKey, path, mimeType: blob.type || "application/octet-stream", bytes: blob.size });
                     zipFiles.push({ name: path, data: blob });

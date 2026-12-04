@@ -14,7 +14,7 @@ import { cleanupUpyunReferences, createVideoGenerationTask, pollVideoGenerationT
 import { comfyOutputStorageKey, getWorkflowTask, submitWorkflowTask, workflowMediaSource, type WorkflowGenerationTask } from "@/services/api/workflow-generation";
 import type { WorkflowRef } from "@/lib/workflow-channel";
 import { channelProtocolForConfig, defaultConfig, resolveModelForCapability, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
-import { collectImageStorageKeys, deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, resolveImageUrl, uploadImage, uploadRemoteImageToServer, type UploadedImage } from "@/services/image-storage";
+import { collectImageStorageKeys, deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, getImageBlob, getProxyUrl, persistCanvasAnnotationImage, resolveImageUrl, uploadImage, uploadRemoteImageToServer, type UploadedImage } from "@/services/image-storage";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
 import { downloadRemoteMedia, readVideoMeta, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { pushProjectMediaToBridge } from "@/services/canvas-bridge-media";
@@ -75,8 +75,8 @@ import { Minimap } from "../components/canvas-mini-map";
 import { CanvasNode } from "../components/canvas-node";
 import { CanvasDraftEditor } from "../components/canvas-draft-editor";
 import { CanvasImageAnnotationDialog } from "../components/canvas-image-annotation-dialog";
-import { annotationDocumentForNode } from "../utils/canvas-image-annotations";
-import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, setCanvasImageAnnotationReadiness } from "@/services/canvas-image-annotation-guard";
+import { annotationCompositionPlan, annotationDocumentForNode, currentAnnotationVersion, renderAnnotatedImage } from "../utils/canvas-image-annotations";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, canvasImageAnnotationStatus, setCanvasImageAnnotationReadiness } from "@/services/canvas-image-annotation-guard";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode, type CanvasVideoFrameOption } from "../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../components/canvas-video-settings-popover";
 import { CanvasToolbar } from "../components/canvas-toolbar";
@@ -491,9 +491,21 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
-    const [annotationEditor, setAnnotationEditor] = useState<{ nodeId: string; document: ReturnType<typeof annotationDocumentForNode>; source: string } | null>(null);
+    const [annotationEditor, setAnnotationEditor] = useState<{ nodeId: string; document: ReturnType<typeof annotationDocumentForNode>; source: string; sessionId: string; baselineStorageKey?: string; baselineContent?: string } | null>(null);
+    const annotationEditorRef = useRef<typeof annotationEditor>(null);
+    const activeProjectIdRef = useRef(projectId);
     const [agentPanel, setAgentPanel] = useState(DEFAULT_CANVAS_AGENT_PANEL);
     const [assistantMounted, setAssistantMounted] = useState(false);
+    useEffect(() => {
+        if (activeProjectIdRef.current === projectId) return;
+        activeProjectIdRef.current = projectId;
+        if (annotationEditorRef.current?.source.startsWith("blob:")) URL.revokeObjectURL(annotationEditorRef.current.source);
+        annotationEditorRef.current = null;
+        setAnnotationEditor(null);
+    }, [projectId]);
+    useEffect(() => () => {
+        nodesRef.current.forEach((node) => setCanvasImageAnnotationReadiness(node.id, null));
+    }, [projectId]);
     const [titleEditing, setTitleEditing] = useState(false);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
@@ -700,7 +712,8 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     }, [cleanupAssetImages]);
 
     useEffect(() => {
-        if (!hydrated) return;
+        let active = true;
+        if (!hydrated) return () => { active = false; };
         setProjectLoaded(false);
         setInitialAgentRequest(null);
         setReferencePickerNodeId(null);
@@ -728,7 +741,9 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     return ensureImagePreview(`canvas-node:${projectId}:${node.id}`, content, storageKey, source, true);
                 }),
             );
+            if (!active) return;
             const restoredNodes = await hydrateCanvasImages(resetNodes);
+            if (!active) return;
             void pushProjectMediaToBridge(restoredNodes); // canvas-bridge 媒体中继，可选：水化后补同步一次，不阻塞渲染
             for (const node of restoredNodes) {
                 const id = node.metadata?.clientTaskId;
@@ -738,6 +753,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 nodeTaskRunsRef.current.set(`${node.id}:${id}`, run);
             }
             const savedSessions = agentOnly ? await loadAgentSessions(projectId) : null;
+            if (!active) return;
             const legacySessions = agentOnly ? project.chatSessions || [] : [];
             const restoredSessions = syncAssistantReferences(savedSessions?.sessions || legacySessions, restoredNodes, true);
             if (agentOnly && !savedSessions && legacySessions.length) {
@@ -770,6 +786,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             setProjectLoaded(true);
         };
         void restore();
+        return () => { active = false; };
     }, [agentOnly, hydrated, openProject, projectId, router]);
 
     useEffect(() => {
@@ -1503,7 +1520,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 ...session,
                 messages: session.messages.map((message) => ({
                     ...message,
-                    references: message.references?.map((reference) => allIds.has(reference.id) ? {
+                    references: message.role === "user" && message.status === "success" ? message.references : message.references?.map((reference) => allIds.has(reference.id) ? {
                         ...reference,
                         dataUrl: undefined,
                         url: undefined,
@@ -1534,6 +1551,10 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                         mimeType: primaryNode?.metadata?.content ? primaryNode.metadata.mimeType : nextNode.metadata.mimeType,
                         naturalWidth: primaryNode?.metadata?.naturalWidth || nextNode.metadata.naturalWidth,
                         naturalHeight: primaryNode?.metadata?.naturalHeight || nextNode.metadata.naturalHeight,
+                        annotationDocument: undefined,
+                        annotations: undefined,
+                        annotationStatus: undefined,
+                        annotationError: undefined,
                         panoramaProjection: primaryNode?.metadata?.panoramaProjection || nextNode.metadata.panoramaProjection,
                     },
                 };
@@ -2179,6 +2200,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
 
     const openImageMerge = useCallback(async () => {
         try {
+            assertCanvasImageAnnotationsReady(selectedMergeNodes.map((node) => ({ id: node.id, storageKey: node.metadata?.storageKey, dataUrl: node.metadata?.content, annotationStatus: node.metadata?.annotationStatus })));
             const images = await Promise.all(selectedMergeNodes.map(async (node) => {
                 const src = await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "");
                 const { width, height } = await readImageMeta(src);
@@ -2197,10 +2219,14 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             message.error("选中的图片已变化，请重新选择");
             return;
         }
+        try { assertCanvasImageAnnotationsReady(sourceNodes.map((node) => ({ id: node.id, storageKey: node.metadata?.storageKey, dataUrl: node.metadata?.content, annotationStatus: node.metadata?.annotationStatus }))); } catch (error) { message.error(error instanceof Error ? error.message : "图片标注尚未就绪"); return; }
+        const sourceSnapshot = sourceNodes.map((node) => ({ id: node.id, storageKey: node.metadata?.storageKey, content: node.metadata?.content }));
         setImageMergeBusy(true);
         const hideLoading = message.loading("正在本地合并图片...", 0);
         try {
             const image = await uploadImage(await composeImageGrid(images, layout));
+            const latestSources = nodesRef.current.filter((node) => sourceSnapshot.some((snapshot) => snapshot.id === node.id));
+            if (latestSources.length !== sourceSnapshot.length || sourceSnapshot.some((snapshot) => !latestSources.some((node) => node.id === snapshot.id && node.metadata?.storageKey === snapshot.storageKey && node.metadata?.content === snapshot.content))) { await deleteStoredImages([image.storageKey]).catch(() => undefined); throw new Error("图片已变化，未创建合并结果"); }
             const right = Math.max(...sourceNodes.map((node) => node.position.x + node.width));
             const centerY = sourceNodes.reduce((sum, node) => sum + node.position.y + node.height / 2, 0) / sourceNodes.length;
             const outputSize = fitNodeSize(image.width, image.height);
@@ -2411,6 +2437,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             const target = eventTarget instanceof Element ? eventTarget : null;
             const targetNodeId = target?.closest<HTMLElement>("[data-node-id]")?.dataset.nodeId;
             const isSelectedVideo = target instanceof HTMLVideoElement && Boolean(targetNodeId && selectedNodeIdsRef.current.has(targetNodeId));
+            if (annotationEditorRef.current) return;
             if (document.querySelector("[data-canvas-draft-editor]")) return;
             if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.closest("[contenteditable='true']") || (target?.closest("[data-canvas-no-zoom]") && !isSelectedVideo)) return;
 
@@ -2616,6 +2643,10 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                             naturalHeight: child.metadata?.naturalHeight,
                             freeResize: child.metadata?.freeResize,
                             panoramaProjection: child.metadata?.panoramaProjection,
+                            annotationDocument: undefined,
+                            annotations: undefined,
+                            annotationStatus: undefined,
+                            annotationError: undefined,
                         },
                     }
                     : node,
@@ -2750,80 +2781,117 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     );
 
     const downloadNodeImage = useCallback((node: CanvasNodeData) => {
-        if ((!isCanvasImageReferenceNode(node) && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content) return;
-        saveAs(node.metadata.content, `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? "mp4" : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content)}`);
-    }, []);
+        if (!isCanvasImageReferenceNode(node) && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) return;
+        try {
+            assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata?.storageKey, dataUrl: node.metadata?.content, annotationStatus: node.metadata?.annotationStatus });
+            if (!node.metadata?.content) throw new Error("图片资源不可用");
+            saveAs(node.metadata.content, `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? "mp4" : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content)}`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "图片标注尚未就绪");
+        }
+    }, [message]);
 
     const openImageAnnotations = useCallback(async (node: CanvasNodeData) => {
         const target = node.metadata?.isBatchRoot ? nodesRef.current.find((item) => item.id === node.metadata?.primaryImageId) || null : node;
         if (!target || !isCanvasImageReferenceNode(target)) return;
         const source = target.metadata?.annotationDocument?.source;
         const mimeType = source?.mimeType || target.metadata?.mimeType || "";
-        if (mimeType === "image/gif" || /\.gif(?:$|[?#])/i.test(source?.content || target.metadata?.content || "")) {
-            message.info("暂不支持 GIF 标注，动画图片保持不变");
-            return;
-        }
         try {
             const document = annotationDocumentForNode(target);
             const imageUrl = await resolveImageUrl(document.source.storageKey, document.source.content || target.metadata?.content || "");
             if (!imageUrl) throw new Error("原图资源不可用");
-            setAnnotationEditor({ nodeId: target.id, document: { ...document, source: { ...document.source, content: document.source.content.startsWith("blob:") ? "" : document.source.content } }, source: imageUrl });
+            const current = nodesRef.current.find((item) => item.id === target.id);
+            if (!current || current.metadata?.storageKey !== target.metadata?.storageKey || current.metadata?.content !== target.metadata?.content) throw new Error("图片已被替换，请重新打开标注");
+            const response = await fetch(imageUrl);
+            if (!response.ok) throw new Error("原图读取失败");
+            const blob = await response.blob();
+            const actualMimeType = blob.type || mimeType;
+            if (actualMimeType.toLowerCase() === "image/gif" || /\.gif(?:$|[?#])/i.test(imageUrl) || /^data:image\/gif/i.test(imageUrl)) {
+                message.info("暂不支持 GIF 标注，动画图片保持不变");
+                return;
+            }
+            if (!actualMimeType.startsWith("image/")) throw new Error("原图格式无法确认，无法标注");
+            const localSource = URL.createObjectURL(blob);
+            const session = { nodeId: target.id, document: { ...document, source: { ...document.source, mimeType: actualMimeType, content: document.source.content.startsWith("blob:") || document.source.content.startsWith("data:") ? "" : document.source.content } }, source: localSource, sessionId: nanoid(), baselineStorageKey: target.metadata?.storageKey, baselineContent: target.metadata?.content };
+            annotationEditorRef.current = session;
+            setAnnotationEditor(session);
         } catch (error) {
             message.error(error instanceof Error ? `无法打开标注：${error.message}` : "无法打开标注");
         }
     }, [message]);
 
-    const saveImageAnnotations = useCallback(async (nodeId: string, baselineVersionId: string, blob: Blob | null, width: number, height: number, document: ReturnType<typeof annotationDocumentForNode>) => {
+    const saveImageAnnotations = useCallback(async (nodeId: string, sessionId: string, baselineStorageKey: string | undefined, baselineContent: string | undefined, baselineVersionId: string, blob: Blob | null, width: number, height: number, document: ReturnType<typeof annotationDocumentForNode>) => {
+        if (!sessionId || annotationEditorRef.current?.sessionId !== sessionId || activeProjectIdRef.current !== projectId) throw new Error("标注会话已失效，请重新打开图片");
         const node = nodesRef.current.find((item) => item.id === nodeId);
         if (!node || !isCanvasImageReferenceNode(node)) throw new Error("目标图片已不存在");
-        const currentVersionId = node.metadata?.annotationDocument?.currentVersionId || "version-0";
-        if (currentVersionId !== baselineVersionId && node.metadata?.annotationDocument) throw new Error("图片标注已在其他页面更新，请重新打开");
+        if (node.metadata?.storageKey !== baselineStorageKey || node.metadata?.content !== baselineContent) throw new Error("图片已被替换，标注结果未应用");
+        const currentVersionId = node.metadata?.annotationDocument?.currentVersionId || annotationDocumentForNode(node).currentVersionId;
+        if (currentVersionId !== baselineVersionId) throw new Error("图片标注已在其他页面更新，请重新打开");
         const originalSource = blob ? null : await resolveImageUrl(document.source.storageKey, document.source.content || "");
         if (!blob && !originalSource) throw new Error("原图资源不可用，无法移除全部标注");
-        const stored = blob ? await uploadImage(blob) : null;
+        const ownerToken = useUserStore.getState().token;
+        let nextDocument = document;
+        let syncWarning = "";
+        if (ownerToken && document.source.storageKey?.startsWith("image:")) {
+            const originalBlob = await getImageBlob(document.source.storageKey);
+            if (originalBlob) {
+                const persistedSource = await persistCanvasAnnotationImage(originalBlob, ownerToken);
+                if (persistedSource.image.storageKey.startsWith("server:")) nextDocument = { ...document, source: { ...document.source, storageKey: persistedSource.image.storageKey, content: persistedSource.image.url, mimeType: persistedSource.image.mimeType, width: persistedSource.image.width, height: persistedSource.image.height, bytes: persistedSource.image.bytes } };
+                else await deleteStoredImages([persistedSource.image.storageKey]).catch(() => undefined);
+                if (persistedSource.syncError) syncWarning = persistedSource.syncError;
+            }
+        }
+        const persistedOutput = blob ? await persistCanvasAnnotationImage(blob, ownerToken) : null;
+        const stored = persistedOutput?.image || null;
+        if (persistedOutput?.syncError) syncWarning = persistedOutput.syncError;
+        if (useUserStore.getState().token !== ownerToken || annotationEditorRef.current?.sessionId !== sessionId || activeProjectIdRef.current !== projectId) throw new Error("登录状态或标注会话已变化，标注结果未应用");
         const latest = nodesRef.current.find((item) => item.id === nodeId);
-        if (!latest || latest.metadata?.storageKey !== node.metadata?.storageKey || latest.metadata?.content !== node.metadata?.content) throw new Error("图片已被替换，标注结果未应用");
-        const effectiveUrl = stored?.url || originalSource || document.source.content;
-        const effectiveStorageKey = stored?.storageKey || document.source.storageKey;
-        const nextNodes = nodesRef.current.map((item) => item.id === nodeId || item.metadata?.isBatchRoot && item.metadata.primaryImageId === nodeId ? {
+        if (!latest || latest.metadata?.storageKey !== baselineStorageKey || latest.metadata?.content !== baselineContent) throw new Error("图片已被替换，标注结果未应用");
+        const effectiveUrl = stored?.url || originalSource || nextDocument.source.content;
+        const effectiveStorageKey = stored?.storageKey || nextDocument.source.storageKey;
+        try {
+            await commitProject(projectId, (project) => {
+                if (activeProjectIdRef.current !== projectId || annotationEditorRef.current?.sessionId !== sessionId) throw new Error("标注会话已失效，请重新打开图片");
+                if (useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化，标注结果未应用");
+                const currentNode = project.nodes.find((item) => item.id === nodeId);
+                if (!currentNode || currentNode.metadata?.storageKey !== baselineStorageKey || currentNode.metadata?.content !== baselineContent) throw new Error("图片已被替换或删除，标注结果未应用");
+                const currentVersion = currentNode.metadata?.annotationDocument?.currentVersionId || annotationDocumentForNode(currentNode).currentVersionId;
+                if (currentVersion !== baselineVersionId) throw new Error("图片标注已在其他页面更新，请重新打开");
+                const nextNodes = project.nodes.map((item) => item.id === nodeId ? {
             ...item,
             metadata: {
                 ...item.metadata,
                 content: effectiveUrl,
                 storageKey: effectiveStorageKey,
-                bytes: stored?.bytes || document.source.bytes,
-                mimeType: stored?.mimeType || document.source.mimeType || node.metadata?.mimeType,
-                naturalWidth: stored?.width || document.source.width || width,
-                naturalHeight: stored?.height || document.source.height || height,
+                bytes: stored?.bytes || nextDocument.source.bytes,
+                mimeType: stored?.mimeType || nextDocument.source.mimeType || node.metadata?.mimeType,
+                naturalWidth: stored?.width || nextDocument.source.width || width,
+                naturalHeight: stored?.height || nextDocument.source.height || height,
                 annotationStatus: "ready",
                 annotationError: undefined,
-                annotationDocument: document,
+                annotationDocument: nextDocument,
                 annotations: undefined,
             },
+        } : item.metadata?.isBatchRoot && item.metadata.primaryImageId === nodeId ? {
+            ...item,
+            metadata: { ...item.metadata, content: effectiveUrl, storageKey: effectiveStorageKey, bytes: stored?.bytes || nextDocument.source.bytes, mimeType: stored?.mimeType || nextDocument.source.mimeType, naturalWidth: stored?.width || nextDocument.source.width || width, naturalHeight: stored?.height || nextDocument.source.height || height, annotationStatus: undefined, annotationError: undefined, annotationDocument: undefined, annotations: undefined },
         } : item);
-        try {
-            await commitProject(projectId, { nodes: nextNodes });
+                return { nodes: nextNodes };
+            });
         } catch (error) {
             if (stored) await deleteStoredImages([stored.storageKey]).catch(() => undefined);
             throw error;
         }
-        nodesRef.current = nextNodes;
-        setNodes(nextNodes);
-        await deleteImagePreviews([`canvas-node:${projectId}:${nodeId}`]);
-    }, [commitProject, projectId]);
+        const committedProject = useCanvasStore.getState().openProject(projectId);
+        if (!committedProject) throw new Error("画布项目已关闭");
+        nodesRef.current = committedProject.nodes;
+        setNodes(committedProject.nodes);
+        if (syncWarning) message.warning(`图片已保存在本地；账号同步失败：${syncWarning}`);
+        await deleteImagePreviews([`canvas-node:${projectId}:${nodeId}`]).catch(() => undefined);
+    }, [annotationEditor, commitProject, message, projectId]);
 
-    const setAnnotationReadiness = useCallback((nodeId: string, state: "processing" | "error" | null, error?: string) => {
+    const setAnnotationReadiness = useCallback((nodeId: string, state: "processing" | "error" | null) => {
         setCanvasImageAnnotationReadiness(nodeId, state);
-        const nextNodes = nodesRef.current.map((item) => {
-            if (item.id !== nodeId && !(item.metadata?.isBatchRoot && item.metadata.primaryImageId === nodeId)) return item;
-            const annotationStatus = state || (item.metadata?.annotationStatus ? "ready" : undefined);
-            const annotationError = state === "error" ? error || "标注保存失败" : undefined;
-            if (item.metadata?.annotationStatus === annotationStatus && item.metadata?.annotationError === annotationError) return item;
-            return { ...item, metadata: { ...item.metadata, annotationStatus, annotationError } };
-        });
-        if (nextNodes.every((item, index) => item === nodesRef.current[index])) return;
-        nodesRef.current = nextNodes;
-        setNodes(nextNodes);
     }, []);
 
     const disconnectNodeReference = useCallback((fromNodeId: string, toNodeId: string) => {
@@ -2938,12 +3006,17 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
 
     const uploadNodeImageToCloud = useCallback(async (node: CanvasNodeData) => {
         if (!isCanvasImageReferenceNode(node) || !node.metadata?.content || node.metadata.storageKey?.startsWith("server:") || uploadingImageNodeIdsRef.current.has(node.id)) return;
+        try { assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus }); } catch (error) { message.error(error instanceof Error ? error.message : "图片标注尚未就绪"); return; }
+        const baseline = { storageKey: node.metadata.storageKey, content: node.metadata.content };
         uploadingImageNodeIdsRef.current.add(node.id);
         const hideLoading = message.loading("正在上传图片至云存储...", 0);
         try {
             const imageUrl = await resolveImageUrl(node.metadata.storageKey, node.metadata.content);
             const uploaded = await uploadRemoteImageToServer(imageUrl, "canvas-image-" + node.id + ".png");
-            setNodes((nodes) => nodes.some((item) => item.id === node.id && item.metadata?.content === node.metadata?.content && item.metadata?.storageKey === node.metadata?.storageKey) ? nodes.map((item) => (item.id === node.id ? {
+            const currentNode = nodesRef.current.find((item) => item.id === node.id);
+            if (!currentNode || currentNode.metadata?.content !== baseline.content || currentNode.metadata?.storageKey !== baseline.storageKey) throw new Error("图片已变化，云上传结果未应用");
+            assertCanvasImageAnnotationReady({ id: currentNode.id, storageKey: currentNode.metadata.storageKey, dataUrl: currentNode.metadata.content, annotationStatus: currentNode.metadata.annotationStatus });
+            setNodes((nodes) => nodes.some((item) => item.id === node.id && item.metadata?.content === baseline.content && item.metadata?.storageKey === baseline.storageKey) ? nodes.map((item) => (item.id === node.id ? {
                 ...item,
                 metadata: {
                     ...item.metadata,
@@ -2994,8 +3067,9 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 return;
             }
             if (node.type === CanvasNodeType.Draft && !node.metadata?.draft?.completed) return message.error("草稿尚未完成，无法保存图片素材");
-            if (!node.metadata?.content) return message.error("没有可保存的图片");
             try {
+                assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata?.storageKey, dataUrl: node.metadata?.content, annotationStatus: node.metadata?.annotationStatus });
+                if (!node.metadata?.content) return message.error("没有可保存的图片");
                 const stored = !node.metadata.storageKey && node.metadata.content.startsWith("blob:") ? await uploadImage(node.metadata.content, { localOnly: true }) : null;
                 const imageUrl = stored?.url || node.metadata.content;
                 const storageKey = stored?.storageKey || node.metadata.storageKey;
@@ -3073,8 +3147,12 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
 
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
         if (!node.metadata?.content) return;
+        try { assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus }); } catch (error) { message.error(error instanceof Error ? error.message : "图片标注尚未就绪"); return; }
+        const baseline = { storageKey: node.metadata.storageKey, content: node.metadata.content };
         const cropped = await cropDataUrl(node.metadata.content, crop);
         const image = await uploadImage(cropped);
+        const latest = nodesRef.current.find((item) => item.id === node.id);
+        if (!latest || latest.metadata?.storageKey !== baseline.storageKey || latest.metadata?.content !== baseline.content) { await deleteStoredImages([image.storageKey]).catch(() => undefined); message.error("图片已变化，未创建裁剪结果"); return; }
         const width = Math.min(node.width, Math.max(220, image.width));
         const childId = nanoid();
         const child: CanvasNodeData = {
@@ -3094,17 +3172,21 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
         setSelectedNodeIds(new Set([childId]));
         setDialogNodeId(childId);
         setCropNodeId(null);
-    }, []);
+    }, [message]);
 
     const splitImageNode = useCallback(
         async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
             if (!node.metadata?.content) return;
+            try { assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus }); } catch (error) { message.error(error instanceof Error ? error.message : "图片标注尚未就绪"); return; }
+            const baseline = { storageKey: node.metadata.storageKey, content: node.metadata.content };
             setSplitNodeId(null);
             const hideSplitLoading = message.loading("正在处理切图...", 0);
             let uploadedImages: UploadedImage[] = [];
 
             try {
                 const pieces = await splitDataUrl(node.metadata.content, params);
+                const latestSource = nodesRef.current.find((item) => item.id === node.id);
+                if (!latestSource || latestSource.metadata?.storageKey !== baseline.storageKey || latestSource.metadata?.content !== baseline.content) throw new Error("图片已变化，未创建切图");
                 const rows = params.horizontalLines.length + 1;
                 const columns = params.verticalLines.length + 1;
                 const gap = 16;
@@ -3123,6 +3205,9 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 const failedUpload = uploadResults.find((result) => result.status === "rejected");
 
                 if (failedUpload?.status === "rejected") throw failedUpload.reason;
+
+                const latestBeforeCommit = nodesRef.current.find((item) => item.id === node.id);
+                if (!latestBeforeCommit || latestBeforeCommit.metadata?.storageKey !== baseline.storageKey || latestBeforeCommit.metadata?.content !== baseline.content) throw new Error("图片已变化，未创建切图");
 
                 const childNodes = uploadedPieces.map(({ piece, image }) => {
                     const id = nanoid();
@@ -3170,6 +3255,8 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     const maskEditImageNode = useCallback(
         async (node: CanvasNodeData, payload: CanvasImageMaskEditPayload) => {
             if (!node.metadata?.content) return;
+            try { assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus }); } catch (error) { message.error(error instanceof Error ? error.message : "图片标注尚未就绪"); return; }
+            const baseline = { storageKey: node.metadata.storageKey, content: node.metadata.content };
             const baseGenerationConfig = buildGenerationConfig(effectiveConfig, node, "image");
             const generationConfig = { ...baseGenerationConfig, model: payload.model || baseGenerationConfig.model, activeChannelId: payload.channelId || baseGenerationConfig.imageChannelId || baseGenerationConfig.activeChannelId, imageChannelId: payload.channelId || baseGenerationConfig.imageChannelId, count: "1", size: node.metadata?.size || "auto" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
@@ -3201,7 +3288,12 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             setSelectedConnectionId(null);
             setDialogNodeId(childId);
             try {
-                const task = await submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, [markedReference], { signal, onServerTask, nodeId: childId, sourceId: projectId, clientTaskId }));
+                const task = await submitNodeTask(childId, clientTaskId, (signal, onServerTask) => {
+                    const currentSource = nodesRef.current.find((item) => item.id === node.id);
+                    if (!currentSource || currentSource.metadata?.storageKey !== baseline.storageKey || currentSource.metadata?.content !== baseline.content) throw new Error("图片已变化，局部编辑已取消");
+                    assertCanvasImageAnnotationReady({ id: currentSource.id, storageKey: currentSource.metadata?.storageKey, dataUrl: currentSource.metadata?.content, annotationStatus: currentSource.metadata?.annotationStatus });
+                    return createCanvasImageTask(generationConfig, prompt, [markedReference], { signal, onServerTask, nodeId: childId, sourceId: projectId, clientTaskId });
+                });
                 if (!isNodeTaskActive(childId, clientTaskId)) return;
                 setNodes((prev) => applyCanvasImageTaskUpdate(prev, childId, task, childNode.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, clientTaskId));
                 setConnections((prev) => isNodeTaskActive(childId, clientTaskId) ? applyCanvasImageTaskConnections(prev, childId, task) : prev);
@@ -3219,11 +3311,15 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
 
     const upscaleImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageUpscaleParams) => {
         if (!node.metadata?.content) return;
+        try { assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus }); } catch (error) { message.error(error instanceof Error ? error.message : "图片标注尚未就绪"); return; }
+        const baseline = { storageKey: node.metadata.storageKey, content: node.metadata.content };
         setUpscaleNodeId(null);
         const hideLoading = message.loading("正在放大图片...", 0);
         try {
             const upscaled = await upscaleDataUrl(node.metadata.content, params);
             const image = await uploadImage(upscaled);
+            const latestSource = nodesRef.current.find((item) => item.id === node.id);
+            if (!latestSource || latestSource.metadata?.storageKey !== baseline.storageKey || latestSource.metadata?.content !== baseline.content) { await deleteStoredImages([image.storageKey]).catch(() => undefined); throw new Error("图片已变化，未创建放大结果"); }
             const size = fitNodeSize(image.width, image.height);
             const childId = nanoid();
             const child: CanvasNodeData = {
@@ -3263,7 +3359,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             const prompt = buildAnglePrompt(params);
             let referenceImages: ReferenceImage[];
             try {
-                referenceImages = sourceNodeReferenceImages(node);
+                referenceImages = sourceNodeReferenceImages(node, nodesRef.current);
             } catch (error) {
                 message.error(error instanceof Error ? error.message : "图片标注尚未就绪");
                 return;
@@ -3618,7 +3714,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 } : node));
                 if (mode === "image" && isPanoramaNodeType(sourceNode?.type)) {
                     const panoramaSourcePrompt = prompt.trim();
-                    const sourceReference: ReferenceImage[] = sourceNodeReferenceImages(sourceNode);
+                    const sourceReference: ReferenceImage[] = sourceNodeReferenceImages(sourceNode, nodesRef.current);
                     const referenceImages = [...generationContext.referenceImages, ...sourceReference];
                     const panoramaPrompt = buildPanoramaPrompt(effectivePrompt, referenceImages.length > 0);
                     const panoramaGenerationConfig = { ...generationConfig, size: PANORAMA_IMAGE_SIZE };
@@ -3780,7 +3876,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     const isEmptyImageNode = isImageNode && (overwriteExisting || !sourceNode?.metadata?.content);
                     const batchRoot = overwriteExisting && sourceNode?.metadata?.batchRootId ? nodesRef.current.find((node) => node.id === sourceNode.metadata?.batchRootId && node.metadata?.isBatchRoot) : undefined;
                     const createBatchRoot = count > 1 && !batchRoot;
-                    const sourceReference = isImageNode && !overwriteExisting ? sourceNodeReferenceImages(sourceNode) : [];
+                    const sourceReference = isImageNode && !overwriteExisting ? sourceNodeReferenceImages(sourceNode, nodesRef.current) : [];
                     const referenceImages = [...generationContext.referenceImages, ...sourceReference];
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
                     const generationMetadata = buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages);
@@ -3991,7 +4087,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                         position: isEmptyVideoNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
                         width: isEmptyVideoNode ? sourceNode.width : spec.width,
                         height: isEmptyVideoNode ? sourceNode.height : spec.height,
-                        metadata: { prompt, cameraControl: sourceNode?.metadata?.cameraControl, styleId: sourceNode?.metadata?.styleId, styleName: sourceNode?.metadata?.styleName, stylePrompt: sourceNode?.metadata?.stylePrompt, voicePresetId: sourceNode?.metadata?.voicePresetId, voicePresetName: sourceNode?.metadata?.voicePresetName, voicePresetRoles: sourceNode?.metadata?.voicePresetRoles, status: NODE_STATUS_LOADING, model: videoGenerationConfig.model, channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId, workflowRef, size: videoGenerationConfig.size, seconds: videoGenerationConfig.videoSeconds, vquality: videoGenerationConfig.vquality, mode: videoGenerationConfig.videoMode, negativePrompt: videoGenerationConfig.videoNegativePrompt, multiShot: videoGenerationConfig.videoMultiShot, shotType: videoGenerationConfig.videoShotType, generateAudio: videoGenerationConfig.videoGenerateAudio, characterOrientation: videoGenerationConfig.videoCharacterOrientation, watermark: videoGenerationConfig.videoWatermark, references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, firstFrame, lastFrame }), firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId, lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId, klingImageNodeIds: sourceNode?.metadata?.klingImageNodeIds, klingMultiPrompt: sourceNode?.metadata?.klingMultiPrompt, klingElementList: sourceNode?.metadata?.klingElementList, startedAt: generationStartedAt, progress: 0, clientTaskId, videoTaskId: clientTaskId, videoPreparationStage: "preparing", videoTaskStatus: undefined, videoDraft: videoGenerationConfig.videoMode === "draft", videoDraftTaskId: draftTaskId, videoPollingError: false, videoTaskTerminal: false },
+                        metadata: { prompt, cameraControl: sourceNode?.metadata?.cameraControl, styleId: sourceNode?.metadata?.styleId, styleName: sourceNode?.metadata?.styleName, stylePrompt: sourceNode?.metadata?.stylePrompt, voicePresetId: sourceNode?.metadata?.voicePresetId, voicePresetName: sourceNode?.metadata?.voicePresetName, voicePresetRoles: sourceNode?.metadata?.voicePresetRoles, status: NODE_STATUS_LOADING, model: videoGenerationConfig.model, channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId, workflowRef, size: videoGenerationConfig.size, seconds: videoGenerationConfig.videoSeconds, vquality: videoGenerationConfig.vquality, mode: videoGenerationConfig.videoMode, negativePrompt: videoGenerationConfig.videoNegativePrompt, multiShot: videoGenerationConfig.videoMultiShot, shotType: videoGenerationConfig.videoShotType, generateAudio: videoGenerationConfig.videoGenerateAudio, characterOrientation: videoGenerationConfig.videoCharacterOrientation, watermark: videoGenerationConfig.videoWatermark, references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, firstFrame, lastFrame }), annotationImageSnapshots: videoReferenceImages.flatMap((reference) => { const snapshot = annotationImageSnapshot(reference); return snapshot ? [snapshot] : []; }), annotationFirstFrameSnapshot: firstFrame ? annotationImageSnapshot(firstFrame) || undefined : undefined, annotationLastFrameSnapshot: lastFrame ? annotationImageSnapshot(lastFrame) || undefined : undefined, firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId, lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId, klingImageNodeIds: sourceNode?.metadata?.klingImageNodeIds, klingMultiPrompt: sourceNode?.metadata?.klingMultiPrompt, klingElementList: sourceNode?.metadata?.klingElementList, startedAt: generationStartedAt, progress: 0, clientTaskId, videoTaskId: clientTaskId, videoPreparationStage: "preparing", videoTaskStatus: undefined, videoDraft: videoGenerationConfig.videoMode === "draft", videoDraftTaskId: draftTaskId, videoPollingError: false, videoTaskTerminal: false },
                     };
                     pendingChildIds = [videoId];
                     setNodes((prev) => (isEmptyVideoNode ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...videoNode.metadata, taskBackend: undefined, videoTaskVideoId: undefined, videoTaskUpyunReferenceKeys: undefined, videoTaskTranslation: undefined } } : {}) } : node)) : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode]));
@@ -4774,7 +4870,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             const retryMirrorsRoot = retryBatchRoot?.metadata?.primaryImageId === retryTargetId;
             const isPanorama = isPanoramaNodeType(node.type);
             const batchRoot = node.metadata?.batchRootId ? nodesRef.current.find((item) => item.id === node.metadata?.batchRootId) : null;
-            const savedImageMetadata = isCanvasImageNodeType(node.type) ? { ...batchRoot?.metadata, ...node.metadata } : undefined;
+            const savedImageMetadata = isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Video ? { ...batchRoot?.metadata, ...node.metadata } : undefined;
             const hasSavedImageMetadata = Boolean(savedImageMetadata?.generationType);
             const generationConfig =
                 hasSavedImageMetadata && savedImageMetadata
@@ -4816,7 +4912,10 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
             let retryReferenceImages: ReferenceImage[] | null;
             try {
-                retryReferenceImages = hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(batchRoot || sourceNode)) : [];
+                retryReferenceImages = node.type === CanvasNodeType.Video && savedImageMetadata?.annotationImageSnapshots?.length
+                    ? await Promise.all(savedImageMetadata.annotationImageSnapshots.map(resolveAnnotationImageSnapshot)).then((references) => references.every(Boolean) ? references as ReferenceImage[] : null)
+                    : hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(batchRoot || sourceNode, nodesRef.current)) : [];
+                if (node.type === CanvasNodeType.Video && savedImageMetadata?.references?.length && !retryReferenceImages) throw new Error("原视频任务的参考图已丢失，无法重试");
                 if (retryReferenceImages) assertCanvasImageAnnotationsReady(retryReferenceImages);
             } catch (error) {
                 message.error(error instanceof Error ? error.message : "参考图片不可用");
@@ -4861,8 +4960,11 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 if (node.type === CanvasNodeType.Video) {
                     const videoGenerationConfig = retryWorkflowRef ? generationConfig : context ? withCanvasVideoAdvancedConfig(generationConfig, context) : generationConfig;
                     const frameReferencesEnabled = Boolean(retryWorkflowRef) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
-                    const firstFrame = frameReferencesEnabled ? context?.firstFrame || null : null;
-                    const lastFrame = frameReferencesEnabled ? context?.lastFrame || null : null;
+                    const firstFrameSnapshot = node.metadata?.annotationFirstFrameSnapshot ? await resolveAnnotationImageSnapshot(node.metadata.annotationFirstFrameSnapshot) : null;
+                    const lastFrameSnapshot = node.metadata?.annotationLastFrameSnapshot ? await resolveAnnotationImageSnapshot(node.metadata.annotationLastFrameSnapshot) : null;
+                    if (node.metadata?.annotationFirstFrameSnapshot && !firstFrameSnapshot || node.metadata?.annotationLastFrameSnapshot && !lastFrameSnapshot) throw new Error("原视频任务的首尾帧已丢失，无法重试");
+                    const firstFrame = frameReferencesEnabled ? firstFrameSnapshot || context?.firstFrame || null : null;
+                    const lastFrame = frameReferencesEnabled ? lastFrameSnapshot || context?.lastFrame || null : null;
                     const references = frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? retryImages : [...retryImages, ...[context?.firstFrame, context?.lastFrame].filter((image): image is ReferenceImage => Boolean(image))];
                     const task = await submitNodeTask(node.id, retryVideoTaskId, async (signal, onServerTask) => retryWorkflowRef
                         ? await workflowVideoTask(await submitCanvasWorkflowTask(retryWorkflowRef, videoGenerationConfig, "video", videoRetryRequestPrompt, [firstFrame, ...references, lastFrame].filter((image): image is ReferenceImage => Boolean(image)), context?.referenceVideos || [], context?.referenceAudios || [], node.id, projectId, retryVideoTaskId, () => onServerTask("workflow"), signal))
@@ -5770,10 +5872,10 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     source={annotationEditor.source}
                     document={annotationEditor.document}
                     onSaving={() => setAnnotationReadiness(annotationEditor.nodeId, "processing")}
-                    onSaveFailed={(error) => setAnnotationReadiness(annotationEditor.nodeId, "error", error)}
+                    onSaveFailed={() => setAnnotationReadiness(annotationEditor.nodeId, "error")}
                     onReady={() => setAnnotationReadiness(annotationEditor.nodeId, null)}
-                    onClose={() => { setAnnotationReadiness(annotationEditor.nodeId, null); setAnnotationEditor(null); }}
-                    onSave={(blob, width, height, document) => saveImageAnnotations(annotationEditor.nodeId, annotationEditor.document.currentVersionId, blob, width, height, document)}
+                    onClose={() => { setAnnotationReadiness(annotationEditor.nodeId, null); if (annotationEditor.source.startsWith("blob:")) URL.revokeObjectURL(annotationEditor.source); annotationEditorRef.current = null; setAnnotationEditor(null); }}
+                    onSave={(blob, width, height, document) => saveImageAnnotations(annotationEditor.nodeId, annotationEditor.sessionId, annotationEditor.baselineStorageKey, annotationEditor.baselineContent, annotationEditor.document.currentVersionId, blob, width, height, document)}
                 />
             ) : null}
         </main>
@@ -6191,7 +6293,7 @@ function audioExtension(mimeType?: string) {
 }
 
 function imageMetadata(image: UploadedImage): CanvasNodeMetadata {
-    return { content: image.url, storageKey: image.storageKey, status: "success", naturalWidth: image.width, naturalHeight: image.height, bytes: image.bytes, mimeType: image.mimeType };
+    return { content: image.url, storageKey: image.storageKey, status: "success", naturalWidth: image.width, naturalHeight: image.height, bytes: image.bytes, mimeType: image.mimeType, annotationDocument: undefined, annotations: undefined, annotationStatus: undefined, annotationError: undefined };
 }
 
 function videoMetadata(video: UploadedFile): CanvasNodeMetadata {
@@ -6230,6 +6332,10 @@ function audioMetadata(audio: UploadedFile): CanvasNodeMetadata {
 }
 
 function buildImageGenerationMetadata(type: CanvasImageGenerationType, config: AiConfig, count: number, references: ReferenceImage[]): CanvasNodeMetadata {
+    const annotationImageSnapshots = references.flatMap((reference) => {
+        const snapshot = annotationImageSnapshot(reference);
+        return snapshot ? [snapshot] : [];
+    });
     return {
         generationType: type,
         model: config.model,
@@ -6238,6 +6344,17 @@ function buildImageGenerationMetadata(type: CanvasImageGenerationType, config: A
         quality: config.quality,
         count,
         references: references.map(referenceUrl).filter((url): url is string => Boolean(url)),
+        annotationImageSnapshots,
+    };
+}
+
+function annotationImageSnapshot(reference: ReferenceImage) {
+    if (!reference.storageKey && !/^https?:\/\//i.test(reference.url || reference.dataUrl)) return null;
+    return {
+        id: reference.id,
+        ...(reference.storageKey ? { storageKey: reference.storageKey } : { url: reference.url || reference.dataUrl }),
+        mimeType: reference.type || "image/png",
+        versionId: reference.annotationVersionId,
     };
 }
 
@@ -6312,20 +6429,66 @@ function generationReferenceUrls(context: { referenceImages: ReferenceImage[]; f
 
 async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
     if (metadata.generationType !== "edit") return [];
+    if (metadata.annotationImageSnapshots?.length) {
+        const snapshots = await Promise.all(metadata.annotationImageSnapshots.map(resolveAnnotationImageSnapshot));
+        return snapshots.every(Boolean) ? (snapshots as ReferenceImage[]) : null;
+    }
     if (!metadata.references?.length) return null;
     const references = await Promise.all(
         metadata.references.map(async (url, index) => {
-            const dataUrl = url.startsWith("image:") ? await resolveImageUrl(url, "") : url;
-            return dataUrl ? { id: `${index}`, name: `reference-${index}.png`, type: "image/png", dataUrl, storageKey: url.startsWith("image:") ? url : undefined } : null;
+            const storageKey = /^(?:image|server):/.test(url) ? url : undefined;
+            const dataUrl = storageKey ? await resolveImageUrl(storageKey, "") : url;
+            return dataUrl ? { id: `${index}`, name: `reference-${index}.png`, type: "image/png", dataUrl, storageKey, annotationStatus: "ready" as const } : null;
         }),
     );
     return references.every(Boolean) ? (references as ReferenceImage[]) : null;
+}
+
+async function resolveAnnotationImageSnapshot(snapshot: NonNullable<CanvasNodeMetadata["annotationImageSnapshots"]>[number]): Promise<ReferenceImage | null> {
+    const dataUrl = snapshot.storageKey ? await resolveImageUrl(snapshot.storageKey, "") : snapshot.url || "";
+    if (!dataUrl) return null;
+    return { id: snapshot.id, name: `image-${snapshot.id}.png`, type: snapshot.mimeType, dataUrl, storageKey: snapshot.storageKey, annotationStatus: "ready", annotationVersionId: snapshot.versionId };
 }
 
 async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
     return Promise.all(
         nodes.map(async (node) => {
             const content = node.metadata?.content;
+            if (isCanvasImageNodeType(node.type) && (node.metadata?.annotationDocument || node.metadata?.annotations?.length)) {
+                const document = annotationDocumentForNode(node);
+                try {
+                    const version = currentAnnotationVersion(document);
+                    const composition = annotationCompositionPlan(document, version);
+                    const effectiveStoredUrl = node.metadata?.annotationDocument && node.metadata.storageKey && node.metadata.storageKey !== document.source.storageKey
+                        ? await resolveImageUrl(node.metadata.storageKey, "")
+                        : "";
+                    const effectiveAlreadyStored = Boolean(effectiveStoredUrl);
+                    if (effectiveAlreadyStored) return { ...node, metadata: { ...node.metadata, content: effectiveStoredUrl, annotationStatus: "ready" as const, annotationError: undefined } };
+                    if (!composition.useOriginal && !effectiveAlreadyStored) {
+                        const sourceUrl = await resolveImageUrl(document.source.storageKey, document.source.content || content || "");
+                        if (!sourceUrl) throw new Error("标注原图资源不可用");
+                        const response = await fetch(getProxyUrl(sourceUrl));
+                        if (!response.ok) throw new Error(`原图读取失败：${response.status}`);
+                        const sourceBlob = await response.blob();
+                        if ((sourceBlob.type || document.source.mimeType || "").toLowerCase() === "image/gif") throw new Error("GIF 标注无法静态恢复");
+                        const sourceObjectUrl = URL.createObjectURL(sourceBlob);
+                        try {
+                            const rendered = await renderAnnotatedImage(sourceObjectUrl, composition.elements);
+                            const effective = await uploadImage(rendered.blob, { localOnly: true });
+                            return { ...node, metadata: { ...node.metadata, ...imageMetadata(effective), annotationDocument: document, annotationStatus: "ready" as const, annotationError: undefined } };
+                        } finally {
+                            URL.revokeObjectURL(sourceObjectUrl);
+                        }
+                    }
+                    if (composition.useOriginal) {
+                        const originalUrl = await resolveImageUrl(document.source.storageKey, document.source.content || content || "");
+                        if (!originalUrl) throw new Error("原图资源不可用，无法恢复标注版本");
+                        return { ...node, metadata: { ...node.metadata, content: originalUrl, annotationDocument: document, annotationStatus: "ready" as const, annotationError: undefined } };
+                    }
+                } catch (error) {
+                    return { ...node, metadata: { ...node.metadata, annotationStatus: "error" as const, annotationError: error instanceof Error ? error.message : "标注图片恢复失败" } };
+                }
+            }
             if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && node.metadata?.storageKey) return { ...node, metadata: { ...node.metadata, content: await resolveMediaUrl(node.metadata.storageKey, content) } };
             if (node.type === CanvasNodeType.Draft && !node.metadata?.draft?.completed) return node;
             if (node.type === CanvasNodeType.Draft && (content || node.metadata?.storageKey)) {
@@ -6334,8 +6497,13 @@ async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
                 return node;
             }
             if (!isCanvasImageNodeType(node.type) || (!content && !node.metadata?.storageKey)) return node;
-            if (node.metadata?.storageKey) return { ...node, metadata: { ...node.metadata, content: await resolveImageUrl(node.metadata.storageKey, content) } };
-            if (!content || !content.startsWith("data:image/")) return node;
+            if (node.metadata?.storageKey) {
+                const resolvedContent = await resolveImageUrl(node.metadata.storageKey, content);
+                return resolvedContent
+                    ? { ...node, metadata: { ...node.metadata, content: resolvedContent, ...(node.metadata.annotationStatus ? { annotationStatus: undefined, annotationError: undefined } : {}) } }
+                    : { ...node, metadata: { ...node.metadata, annotationStatus: "error", annotationError: "图片文件不可用，已阻止发送" } };
+            }
+            if (!content || !content.startsWith("data:image/")) return { ...node, metadata: { ...node.metadata, annotationStatus: undefined, annotationError: undefined } };
             return { ...node, metadata: { ...node.metadata, ...imageMetadata(await uploadImage(content, { localOnly: true })) } };
         }),
     );
@@ -6354,7 +6522,7 @@ function syncAssistantReferences(sessions: CanvasAssistantSession[], nodes: Canv
                 activity: interrupted ? undefined : message.activity,
                 references: message.role === "user" && message.status === "success" ? message.references : message.references?.map((reference) => {
                     const node = nodeById.get(reference.id);
-                    const content = node && (!previousNode || (reference.dataUrl === previousNode.metadata?.content && reference.storageKey === previousNode.metadata?.storageKey)) && assistantReferenceContentFromNode(node);
+                    const content = node && (!previousNode || (reference.dataUrl === previousNode.metadata?.content && reference.storageKey === previousNode.metadata?.storageKey)) && assistantReferenceContentFromNode(node, nodes);
                     return content ? { ...reference, ...content } : reference;
                 }),
             };
@@ -7024,10 +7192,19 @@ function findRetrySourceNode(nodeId: string, nodes: CanvasNodeData[], connection
     return null;
 }
 
-function sourceNodeReferenceImages(node: CanvasNodeData | null) {
-    if (!node || !isCanvasImageReferenceNode(node)) return [];
-    assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus });
-    return [{ id: node.id, name: `image-${node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey, annotationStatus: canvasImageAnnotationStatus({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content }) || node.metadata.annotationStatus }];
+function sourceNodeReferenceImages(node: CanvasNodeData | null, nodes: CanvasNodeData[] = []) {
+    if (!node) return [];
+    const target = node.metadata?.isBatchRoot ? nodes.find((item) => item.id === node.metadata?.primaryImageId) : node;
+    if (!target || !isCanvasImageReferenceNode(target)) return [];
+    const metadata = target.metadata;
+    if (!metadata) return [];
+    if (!metadata.content && (metadata.annotationDocument || metadata.annotations?.length || metadata.annotationStatus)) {
+        assertCanvasImageAnnotationReady({ id: target.id, storageKey: metadata.storageKey, annotationStatus: metadata.annotationStatus || canvasImageAnnotationStatus({ id: target.id, storageKey: metadata.storageKey }) });
+        throw new Error("图片标注或图片资源尚未就绪，请等待保存完成");
+    }
+    const reference = { id: target.id, name: `image-${target.id}.png`, type: metadata.mimeType || "image/png", dataUrl: metadata.content || "", storageKey: metadata.storageKey, annotationStatus: canvasImageAnnotationStatus({ id: target.id, storageKey: metadata.storageKey, dataUrl: metadata.content, annotationStatus: metadata.annotationStatus }) || metadata.annotationStatus, annotationVersionId: metadata.annotationDocument?.currentVersionId };
+    assertCanvasImageAnnotationReady(reference);
+    return [reference];
 }
 
 function isAudioFile(file: File) {

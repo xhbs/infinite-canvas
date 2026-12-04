@@ -192,7 +192,7 @@ function inputToElementReference(input: NodeGenerationInput | undefined): VideoE
 
 export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
     return getGenerationResourceNodes(nodeId, nodes, connections).flatMap((node): NodeGenerationInput[] => {
-        const image = readReferenceImage(node);
+        const image = readReferenceImage(node, nodes);
         if (image) return [{ nodeId: node.id, type: "image" as const, title: node.title, image }];
         const video = readReferenceVideo(node);
         if (video) return [{ nodeId: node.id, type: "video" as const, title: node.title, video }];
@@ -244,16 +244,27 @@ function generationLabel(type: NodeGenerationInput["type"], index: number) {
     return `文本${index + 1}`;
 }
 
-function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
-    if (!isCanvasImageReferenceNode(node) || !node.metadata?.content) return null;
-    assertCanvasImageAnnotationReady({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content, annotationStatus: node.metadata.annotationStatus });
+function readReferenceImage(node: CanvasNodeData, nodes: CanvasNodeData[]): ReferenceImage | null {
+    if (!isCanvasImageReferenceNode(node)) return null;
+    const imageNode = node.metadata?.isBatchRoot ? nodes.find((item) => item.id === node.metadata?.primaryImageId) || node : node;
+    if (!imageNode.metadata?.content) {
+        const status = canvasImageAnnotationStatus({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, annotationStatus: imageNode.metadata?.annotationStatus });
+        if (status || imageNode.metadata?.annotationStatus || imageNode.metadata?.annotationDocument || imageNode.metadata?.annotations?.length) {
+            assertCanvasImageAnnotationReady({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, annotationStatus: status || imageNode.metadata?.annotationStatus });
+            throw new Error("图片标注或图片资源尚未就绪，请等待保存完成");
+        }
+        return null;
+    }
+    const annotationStatus = canvasImageAnnotationStatus({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, dataUrl: imageNode.metadata.content, annotationStatus: imageNode.metadata?.annotationStatus }) || imageNode.metadata?.annotationStatus;
+    assertCanvasImageAnnotationReady({ id: imageNode.id, storageKey: imageNode.metadata?.storageKey, dataUrl: imageNode.metadata.content, annotationStatus });
     return {
         id: node.id,
-        name: `image-${node.id}.png`,
-        type: node.metadata.mimeType || "image/png",
-        dataUrl: node.metadata.content,
-        storageKey: node.metadata.storageKey,
-        annotationStatus: canvasImageAnnotationStatus({ id: node.id, storageKey: node.metadata.storageKey, dataUrl: node.metadata.content }) || node.metadata.annotationStatus,
+        name: `image-${imageNode.id}.png`,
+        type: imageNode.metadata?.mimeType || "image/png",
+        dataUrl: imageNode.metadata.content,
+        storageKey: imageNode.metadata?.storageKey,
+        annotationStatus,
+        annotationVersionId: imageNode.metadata?.annotationDocument?.currentVersionId,
     };
 }
 

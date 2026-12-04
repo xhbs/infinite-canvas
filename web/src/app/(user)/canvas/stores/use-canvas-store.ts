@@ -47,7 +47,7 @@ type CanvasStore = {
     renameProject: (id: string, title: string) => void;
     deleteProjects: (ids: string[]) => void;
     updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "agentConfig" | "autoTitlePending" | "backgroundMode" | "showImageInfo" | "viewport" | "sidePanel" | "agentPanel" | "pendingAgentRequest">>) => void;
-    commitProject: (id: string, patch: Pick<CanvasProject, "nodes">) => Promise<void>;
+    commitProject: (id: string, update: (project: CanvasProject) => Partial<CanvasProject>) => Promise<void>;
     syncWithRemote: (token: string, syncEnabled: boolean) => Promise<void>;
     setSyncEnabled: (enabled: boolean) => void;
 };
@@ -61,6 +61,7 @@ let accountCanvasSyncEnabled = false;
 const projectSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProjectSaves = new Map<string, { token: string; project: CanvasProject }>();
 const savingProjects = new Set<string>();
+const projectCommitQueues = new Map<string, Promise<void>>();
 const projectSyncChannel = typeof window !== "undefined" && "BroadcastChannel" in window
     ? new BroadcastChannel("infinite-canvas:project-sync")
     : null;
@@ -384,19 +385,40 @@ export const useCanvasStore = create<CanvasStore>()(
                     projectSyncChannel?.postMessage(nextProject);
                 }
             },
-            commitProject: async (id, patch) => {
-                const project = get().projects.find((item) => item.id === id);
-                if (!project) throw new Error("画布项目已关闭");
-                const nextProject = { ...project, ...patch, updatedAt: new Date().toISOString() };
-                const projects = get().projects.map((item) => item.id === id ? nextProject : item);
-                if (saveTimer) {
-                    clearTimeout(saveTimer);
-                    saveTimer = null;
-                }
-                await localForageStorage.setItem(CANVAS_STORE_KEY, JSON.stringify({ state: { projects: projects.map((item) => ({ ...item, chatSessions: [], activeChatId: null })) }, version: 0 }));
-                set({ projects });
-                queueProjectSave(nextProject);
-                projectSyncChannel?.postMessage(nextProject);
+            commitProject: (id, update) => {
+                const previous = projectCommitQueues.get(id) || Promise.resolve();
+                const commit = previous.catch(() => undefined).then(async () => {
+                    const getUpdatedProjects = () => {
+                        const currentProjects = get().projects;
+                        const currentProject = currentProjects.find((item) => item.id === id);
+                        if (!currentProject) throw new Error("画布项目已关闭");
+                        const nextProject = { ...currentProject, ...update(currentProject), updatedAt: new Date().toISOString() };
+                        return currentProjects.map((item) => item.id === id ? nextProject : item);
+                    };
+                    if (saveTimer) {
+                        clearTimeout(saveTimer);
+                        saveTimer = null;
+                    }
+                    const firstSnapshot = getUpdatedProjects();
+                    const persistProjects = (projects: CanvasProject[]) => localForageStorage.setItem(CANVAS_STORE_KEY, JSON.stringify({ state: { projects: projects.map((item) => ({ ...item, chatSessions: [], activeChatId: null })) }, version: 0 }));
+                    await persistProjects(firstSnapshot);
+                    const mergedSnapshot = getUpdatedProjects();
+                    await persistProjects(mergedSnapshot);
+                    const currentProjects = get().projects;
+                    const currentProject = currentProjects.find((item) => item.id === id);
+                    if (!currentProject) throw new Error("画布项目已关闭");
+                    const nextProject = { ...currentProject, ...update(currentProject), updatedAt: new Date().toISOString() };
+                    const committedProjects = currentProjects.map((item) => item.id === id ? nextProject : item);
+                    set({ projects: committedProjects });
+                    queueProjectSave(nextProject);
+                    projectSyncChannel?.postMessage(nextProject);
+                });
+                projectCommitQueues.set(id, commit);
+                const cleanup = () => {
+                    if (projectCommitQueues.get(id) === commit) projectCommitQueues.delete(id);
+                };
+                void commit.then(cleanup, cleanup);
+                return commit;
             },
             syncWithRemote: async (token, syncEnabled) => {
                 accountCanvasSyncEnabled = syncEnabled;
