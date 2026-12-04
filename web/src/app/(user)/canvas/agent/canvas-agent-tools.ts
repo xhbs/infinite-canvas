@@ -1,6 +1,6 @@
 import { nanoid } from "nanoid";
 
-import type { CanvasAgentPhase } from "../types";
+import type { CanvasAgentPhase, CanvasOrientationObjectInput, CanvasOrientationObjectType } from "../types";
 
 export const CANVAS_AGENT_ACTION_NAMES = [
     "get_canvas_summary",
@@ -22,6 +22,7 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "set_agent_state",
     "create_primary_script_node",
     "create_text_node",
+    "create_orientation_diagram",
     "import_image_data",
     "update_text_node",
     "update_node",
@@ -78,7 +79,8 @@ export type ParsedCanvasAgentJson = {
 const STRING = { type: "string" };
 const STRING_ARRAY = { type: "array", items: { type: "string" }, maxItems: 50 };
 const PHASES: CanvasAgentPhase[] = ["intake", "concept", "script", "breakdown", "references", "storyboard", "video", "audio", "review", "complete"];
-const NODE_TYPES = ["image", "panorama", "text", "config", "video", "audio", "director", "group"];
+const ORIENTATION_OBJECT_TYPES: CanvasOrientationObjectType[] = ["character", "camera", "object", "segment"];
+const NODE_TYPES = ["image", "panorama", "text", "config", "video", "audio", "director", "draft", "group"];
 const ACTION_NAME_SET = new Set<string>(CANVAS_AGENT_ACTION_NAMES);
 
 function defineTool(name: CanvasAgentActionName, description: string, properties: Record<string, unknown> = {}, required?: string[]): CanvasAgentToolDefinition {
@@ -163,6 +165,39 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
         "创建镜头、角色、产品、场景、声音说明和其他普通文本节点；不得用于首次正式主剧本。",
         { title: STRING, content: STRING, sourceNodeIds: STRING_ARRAY },
         ["title", "content"],
+    ),
+    defineTool(
+        "create_orientation_diagram",
+        "根据场景创建可继续编辑的方位图草稿，不调用图像模型。对象坐标 x/y 使用 0–100 百分比，(0,0) 是左上角；角度 0° 指向画面上方并顺时针增加。人物可设置独立视线，摄影机可设置视野角度，所有对象可设置独立移动方向和距离；尺寸和移动距离使用画布百分比。对象类型仅支持 character、camera、object、segment；object 和 segment 是通用图形，不预设具体物品。若场景里有具体物品名称，应直接把名称填入 name。有来源节点时会自动连线，并自动打开编辑器。完成草稿后会生成 PNG，可作为图片或视频参考。",
+        {
+            title: STRING,
+            sourceNodeIds: STRING_ARRAY,
+            objects: {
+                type: "array",
+                minItems: 1,
+                maxItems: 40,
+                items: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                        type: { type: "string", enum: ["character", "camera", "object", "segment"] },
+                        name: { type: "string", maxLength: 80 },
+                        x: { type: "number", minimum: 0, maximum: 100 },
+                        y: { type: "number", minimum: 0, maximum: 100 },
+                        angleDegrees: { type: "number", minimum: -360, maximum: 360 },
+                        gazeAngleDegrees: { type: "number", minimum: -360, maximum: 360 },
+                        viewAngleDegrees: { type: "number", minimum: 10, maximum: 160 },
+                        motionAngleDegrees: { type: "number", minimum: -360, maximum: 360 },
+                        motionDistance: { type: "number", minimum: 0, maximum: 100 },
+                        width: { type: "number", minimum: 2, maximum: 40, description: "object 的宽度或 segment 的长度，画布百分比" },
+                        height: { type: "number", minimum: 2, maximum: 40, description: "object 的高度，画布百分比" },
+                        color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+                    },
+                    required: ["type", "name", "x", "y"],
+                },
+            },
+        },
+        ["title", "objects"],
     ),
     defineTool("import_image_data", "将 MCP Agent 从本机读取的图片内容导入当前画布，仅保存到浏览器本地，不上传云端。", { fileName: STRING, mimeType: STRING, dataBase64: STRING }, ["fileName", "mimeType", "dataBase64"]),
     defineTool("update_text_node", "更新现有文本节点的标题或正文。", { nodeId: STRING, title: STRING, content: STRING }, ["nodeId"]),
@@ -344,6 +379,54 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
                 sourceNodeIds: stringArray(input.sourceNodeIds),
             };
             break;
+        case "create_orientation_diagram": {
+            if (!Array.isArray(input.objects) || input.objects.length < 1 || input.objects.length > 40) throw new Error("objects 必须包含 1 至 40 个方位图对象");
+            const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
+            const objects = input.objects.map((value, index): CanvasOrientationObjectInput => {
+                if (!isRecord(value)) throw new Error(`objects[${index}] 必须是对象`);
+                const allowedKeys = ["type", "name", "x", "y", "angleDegrees", "gazeAngleDegrees", "viewAngleDegrees", "motionAngleDegrees", "motionDistance", "width", "height", "color"];
+                const unknownKeys = Object.keys(value).filter((key) => !allowedKeys.includes(key));
+                if (unknownKeys.length) throw new Error(`objects[${index}] 不支持参数：${unknownKeys.join("、")}`);
+                const type = requiredString(value.type, `objects[${index}].type`);
+                if (!ORIENTATION_OBJECT_TYPES.includes(type as CanvasOrientationObjectType)) throw new Error(`objects[${index}].type 类型不支持`);
+                const objectType = type as CanvasOrientationObjectType;
+                const name = requiredString(value.name, `objects[${index}].name`);
+                if (Array.from(name).length > 80) throw new Error("对象名称最多 80 字");
+                const angleDegrees = boundedNumber(value.angleDegrees, -360, 360);
+                const gazeAngleDegrees = boundedNumber(value.gazeAngleDegrees, -360, 360);
+                const viewAngleDegrees = boundedNumber(value.viewAngleDegrees, 10, 160);
+                const motionAngleDegrees = boundedNumber(value.motionAngleDegrees, -360, 360);
+                const motionDistance = boundedNumber(value.motionDistance, 0, 100);
+                const width = boundedNumber(value.width, 2, 40);
+                const height = boundedNumber(value.height, 2, 40);
+                if (gazeAngleDegrees !== undefined && objectType !== "character") throw new Error("只有 character 支持 gazeAngleDegrees");
+                if (viewAngleDegrees !== undefined && objectType !== "camera") throw new Error("只有 camera 支持 viewAngleDegrees");
+                if ((width !== undefined || height !== undefined) && objectType !== "object" && objectType !== "segment") throw new Error("只有 object 和 segment 支持尺寸");
+                if (height !== undefined && objectType === "segment") throw new Error("segment 不支持 height");
+                if ((motionAngleDegrees === undefined) !== (motionDistance === undefined)) throw new Error("motionAngleDegrees 和 motionDistance 必须同时提供");
+                const color = optionalString(value.color);
+                if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) throw new Error("对象颜色必须是六位十六进制颜色");
+                return {
+                    type: objectType,
+                    name,
+                    x: requiredBoundedNumber(value.x, `objects[${index}].x`, 0, 100),
+                    y: requiredBoundedNumber(value.y, `objects[${index}].y`, 0, 100),
+                    ...(angleDegrees !== undefined ? { angleDegrees } : {}),
+                    ...(gazeAngleDegrees !== undefined ? { gazeAngleDegrees } : {}),
+                    ...(viewAngleDegrees !== undefined ? { viewAngleDegrees } : {}),
+                    ...(motionAngleDegrees !== undefined && motionDistance !== undefined ? { motionAngleDegrees, motionDistance } : {}),
+                    ...(width !== undefined ? { width } : {}),
+                    ...(height !== undefined ? { height } : {}),
+                    ...(color ? { color } : {}),
+                };
+            });
+            normalized = {
+                title: requiredString(input.title, "title"),
+                ...(sourceNodeIds ? { sourceNodeIds } : {}),
+                objects,
+            };
+            break;
+        }
         case "import_image_data": {
             const fileName = requiredString(input.fileName, "fileName");
             const mimeType = requiredString(input.mimeType, "mimeType");
@@ -523,6 +606,7 @@ export function canvasAgentActionLabel(action: CanvasAgentAction) {
         set_agent_state: "正在保存创作进度",
         create_primary_script_node: "正在创建主剧本节点",
         create_text_node: "正在创建文本节点",
+        create_orientation_diagram: "正在绘制方位图",
         import_image_data: "正在导入本地图片",
         update_text_node: "正在更新文本节点",
         update_node: "正在更新节点",
@@ -641,6 +725,12 @@ function boundedNumber(value: unknown, min: number, max: number) {
     if (value === undefined) return undefined;
     if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) throw new Error("数值必须在 " + min + " 到 " + max + " 之间");
     return value;
+}
+
+function requiredBoundedNumber(value: unknown, key: string, min: number, max: number) {
+    const number = boundedNumber(value, min, max);
+    if (number === undefined) throw new Error(key + " 必须是数字");
+    return number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -3,15 +3,17 @@
 import { App, Input, Modal } from "antd";
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
-import { ArrowDown, ArrowUp, ArrowUpRight, Brush, Check, Circle, Download, Eraser, Eye, EyeOff, Highlighter, ImagePlus, Lock, LockOpen, Minus, Pencil, Plus, Redo2, Square, Trash2, Type, Undo2, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Brush, Camera, Check, Circle, Download, Eraser, Eye, EyeOff, Highlighter, ImagePlus, Lock, LockOpen, Minus, MousePointer2, Pencil, Plus, Redo2, Square, Trash2, Type, Undo2, UserRound, X, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasDraftDocument, CanvasDraftElement, CanvasDraftLayer, CanvasDraftPoint } from "../types";
+import { canvasOrientationAngle, canvasOrientationHandle, createCanvasOrientationElement, drawCanvasOrientationLegend, drawCanvasOrientationObject, drawCanvasOrientationSelection, hitCanvasOrientationHandle, hitCanvasOrientationObject, isCanvasOrientationObject, type CanvasOrientationHandle } from "../utils/canvas-orientation";
 
-type DraftTool = CanvasDraftElement["type"];
+type DraftTool = CanvasDraftElement["type"] | "select";
+type OrientationField = "angleDegrees" | "gazeAngleDegrees" | "viewAngleDegrees" | "motionAngleDegrees" | "motionDistance" | "objectWidth" | "objectHeight";
 
 type Props = {
     nodeId: string;
@@ -42,6 +44,14 @@ const TOOL_OPTIONS: Array<{ value: DraftTool; label: string; Icon: LucideIcon }>
     { value: "text", label: "文字", Icon: Type },
 ];
 
+const ORIENTATION_TOOL_OPTIONS: Array<{ value: DraftTool; label: string; Icon: LucideIcon }> = [
+    { value: "select", label: "选择并移动", Icon: MousePointer2 },
+    { value: "character", label: "添加人物", Icon: UserRound },
+    { value: "camera", label: "添加摄影机", Icon: Camera },
+    { value: "object", label: "添加物体", Icon: Square },
+    { value: "segment", label: "添加线段", Icon: Minus },
+];
+
 function createLayer(name: string): CanvasDraftLayer {
     return { id: nanoid(), name, visible: true, locked: false, elements: [] };
 }
@@ -70,6 +80,9 @@ function scaleLayer(layer: CanvasDraftLayer, scale: number, dx: number, dy: numb
             endX: element.endX === undefined ? undefined : element.endX * scale + dx,
             endY: element.endY === undefined ? undefined : element.endY * scale + dy,
             size: element.size * scale,
+            motionDistance: element.motionDistance === undefined ? undefined : element.motionDistance * scale,
+            objectWidth: element.objectWidth === undefined ? undefined : element.objectWidth * scale,
+            objectHeight: element.objectHeight === undefined ? undefined : element.objectHeight * scale,
             points: element.points?.map((point) => ({ x: point.x * scale + dx, y: point.y * scale + dy })),
         })),
     };
@@ -85,7 +98,9 @@ function drawElement(context: CanvasRenderingContext2D, element: CanvasDraftElem
     context.lineCap = "round";
     context.lineJoin = "round";
 
-    if (element.type === "text") {
+    if (isCanvasOrientationObject(element)) {
+        drawCanvasOrientationObject(context, element);
+    } else if (element.type === "text") {
         context.font = `${element.size * 2}px sans-serif`;
         (element.text || "").split("\n").forEach((line, index) => context.fillText(line, element.x, element.y + index * element.size * 2.4));
     } else if (element.points?.length) {
@@ -122,17 +137,17 @@ function drawElement(context: CanvasRenderingContext2D, element: CanvasDraftElem
     context.restore();
 }
 
-function renderDraft(context: CanvasRenderingContext2D, draft: CanvasDraftDocument, imageElements: Record<string, HTMLImageElement>, activeLayerId?: string, activeStroke?: CanvasDraftElement | null, scratch?: HTMLCanvasElement) {
-    context.canvas.width = draft.width;
-    context.canvas.height = draft.height;
+function renderDraft(context: CanvasRenderingContext2D, draft: CanvasDraftDocument, imageElements: Record<string, HTMLImageElement>, activeLayerId?: string, activeStroke?: CanvasDraftElement | null, scratch?: HTMLCanvasElement, selectedElementId?: string, scale = 1, previewElement?: CanvasDraftElement | null) {
+    if (context.canvas.width !== draft.width) context.canvas.width = draft.width;
+    if (context.canvas.height !== draft.height) context.canvas.height = draft.height;
     context.clearRect(0, 0, draft.width, draft.height);
     if (draft.background === "white") {
         context.fillStyle = "#ffffff";
         context.fillRect(0, 0, draft.width, draft.height);
     }
     const layerCanvas = scratch || document.createElement("canvas");
-    layerCanvas.width = draft.width;
-    layerCanvas.height = draft.height;
+    if (layerCanvas.width !== draft.width) layerCanvas.width = draft.width;
+    if (layerCanvas.height !== draft.height) layerCanvas.height = draft.height;
     const layerContext = layerCanvas.getContext("2d");
     if (!layerContext) return;
 
@@ -147,14 +162,20 @@ function renderDraft(context: CanvasRenderingContext2D, draft: CanvasDraftDocume
                 layerContext.globalAlpha = 1;
             }
         }
-        layer.elements.forEach((element) => drawElement(layerContext, element));
+        layer.elements.forEach((storedElement) => {
+            const element = previewElement?.id === storedElement.id ? previewElement : storedElement;
+            drawElement(layerContext, element);
+            if (element.id === selectedElementId) drawCanvasOrientationSelection(layerContext, element, scale);
+        });
         if (activeStroke && activeLayerId === layer.id) drawElement(layerContext, activeStroke);
         context.drawImage(layerCanvas, 0, 0);
     });
+    if (draft.kind === "orientation-diagram") drawCanvasOrientationLegend(context);
 }
 
 function hasArtwork(draft: CanvasDraftDocument) {
     return draft.layers.some((layer) => layer.visible && ((layer.image && layer.image.opacity > 0) || layer.elements.some((element) => {
+        if (isCanvasOrientationObject(element)) return true;
         if (element.type === "eraser") return false;
         if (element.type === "text") return Boolean(element.text?.trim());
         if (element.points) return element.points.length > 0;
@@ -192,11 +213,12 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [documentState, setDocumentState] = useState(() => prepareDraft(draft, previewStorageKey));
     const [activeLayerId, setActiveLayerId] = useState("");
-    const [tool, setTool] = useState<DraftTool>("pencil");
+    const [tool, setTool] = useState<DraftTool>(() => draft?.kind === "orientation-diagram" ? "select" : "pencil");
     const [color, setColor] = useState("#263238");
     const [width, setWidth] = useState(4);
     const [opacity, setOpacity] = useState(100);
     const [activeStroke, setActiveStroke] = useState<CanvasDraftElement | null>(null);
+    const [selectedObject, setSelectedObject] = useState<{ layerId: string; elementId: string } | null>(null);
     const [textDialogOpen, setTextDialogOpen] = useState(false);
     const [textValue, setTextValue] = useState("");
     const [imageElements, setImageElements] = useState<Record<string, HTMLImageElement>>({});
@@ -212,8 +234,13 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
     const futureRef = useRef<CanvasDraftDocument[]>([]);
     const [historyState, setHistoryState] = useState({ undo: 0, redo: 0 });
     const textPositionRef = useRef<CanvasDraftPoint | null>(null);
+    const orientationDragRef = useRef<{ layerId: string; element: CanvasDraftElement; point: CanvasDraftPoint; handle: CanvasOrientationHandle } | null>(null);
+    const orientationPreviewRef = useRef<CanvasDraftElement | null>(null);
     const selectedLayerId = documentState.layers.some((layer) => layer.id === activeLayerId) ? activeLayerId : documentState.layers.at(-1)?.id || "";
     const activeLayer = useMemo(() => documentState.layers.find((layer) => layer.id === selectedLayerId), [documentState.layers, selectedLayerId]);
+    const selectedLayer = selectedObject ? documentState.layers.find((layer) => layer.id === selectedObject.layerId) : undefined;
+    const selectedElement = selectedLayer?.elements.find((element) => element.id === selectedObject?.elementId);
+    const selectedOrientationElement = selectedElement && isCanvasOrientationObject(selectedElement) ? selectedElement : null;
     const ratio = isPresetRatio(documentState.width, documentState.height);
     const canvasScale = Math.max(0.01, Math.min((area.width - 40) / documentState.width, (area.height - 40) / documentState.height, 1));
 
@@ -273,8 +300,8 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
     useEffect(() => {
         const canvas = canvasRef.current;
         const context = canvas?.getContext("2d");
-        if (context) renderDraft(context, documentState, imageElements, selectedLayerId, activeStroke, scratchRef.current || undefined);
-    }, [activeStroke, documentState, imageElements, selectedLayerId]);
+        if (context) renderDraft(context, documentState, imageElements, selectedLayerId, activeStroke, scratchRef.current || undefined, selectedObject?.elementId, canvasScale);
+    }, [activeStroke, canvasScale, documentState, imageElements, selectedLayerId, selectedObject?.elementId]);
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
@@ -335,9 +362,60 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
         return { x: (event.clientX - bounds.left) * documentState.width / bounds.width, y: (event.clientY - bounds.top) * documentState.height / bounds.height };
     };
 
+    const updateSelectedOrientation = (change: Partial<CanvasDraftElement>) => {
+        if (!selectedObject || !selectedOrientationElement || selectedLayer?.locked || !selectedLayer?.visible) return;
+        commit({ ...documentState, layers: documentState.layers.map((layer) => layer.id === selectedObject.layerId ? { ...layer, elements: layer.elements.map((element) => element.id === selectedObject.elementId ? { ...element, ...change } : element) } : layer) });
+    };
+
+    const removeSelectedOrientationFields = (fields: Array<"gazeAngleDegrees" | "motionAngleDegrees" | "motionDistance">) => {
+        if (!selectedObject || !selectedOrientationElement || selectedLayer?.locked || !selectedLayer?.visible) return;
+        commit({ ...documentState, layers: documentState.layers.map((layer) => layer.id === selectedObject.layerId ? { ...layer, elements: layer.elements.map((element) => {
+            if (element.id !== selectedObject.elementId) return element;
+            const updated = { ...element };
+            fields.forEach((field) => delete updated[field]);
+            return updated;
+        }) } : layer) });
+    };
+
     const startDrawing = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-        if (!activeLayer || activeLayer.locked || !activeLayer.visible) return;
+        if (event.button !== 0) return;
         const point = pointFromEvent(event);
+        if (tool === "select") {
+            if (selectedOrientationElement && selectedLayer?.visible && !selectedLayer.locked) {
+                const handle = hitCanvasOrientationHandle(selectedOrientationElement, point, 24 / canvasScale);
+                if (handle) {
+                    orientationDragRef.current = { layerId: selectedLayer.id, element: selectedOrientationElement, point, handle };
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    return;
+                }
+            }
+            let hit: { layerId: string; element: CanvasDraftElement } | null = null;
+            for (const layer of [...documentState.layers].reverse()) {
+                if (!layer.visible || layer.locked) continue;
+                const element = [...layer.elements].reverse().find((candidate) => hitCanvasOrientationObject(candidate, point, 8 / canvasScale));
+                if (element) { hit = { layerId: layer.id, element }; break; }
+            }
+            if (!hit) { setSelectedObject(null); return; }
+            const selectedHandle = selectedObject?.elementId === hit.element.id ? hitCanvasOrientationHandle(hit.element, point, 24 / canvasScale) : null;
+            setActiveLayerId(hit.layerId);
+            setSelectedObject({ layerId: hit.layerId, elementId: hit.element.id });
+            setColor(hit.element.color);
+            orientationDragRef.current = { layerId: hit.layerId, element: hit.element, point, handle: selectedHandle || "move" };
+            event.currentTarget.setPointerCapture(event.pointerId);
+            return;
+        }
+        if (tool === "character" || tool === "camera" || tool === "object" || tool === "segment") {
+            if (!activeLayer || activeLayer.locked || !activeLayer.visible) return;
+            const objectName = tool === "character" ? "角色" : tool === "camera" ? "摄影机" : tool === "object" ? "物体" : "线段";
+            const objectIndex = documentState.layers.flatMap((layer) => layer.elements).filter((element) => element.type === tool).length + 1;
+            const element = createCanvasOrientationElement({ type: tool, name: objectName + objectIndex, x: point.x / documentState.width * 100, y: point.y / documentState.height * 100 }, documentState.width, documentState.height, objectIndex - 1);
+            const next = { ...documentState, kind: "orientation-diagram" as const, layers: documentState.layers.map((layer) => layer.id === activeLayer.id ? { ...layer, elements: [...layer.elements, element] } : layer) };
+            commit(next);
+            setSelectedObject({ layerId: activeLayer.id, elementId: element.id });
+            setTool("select");
+            return;
+        }
+        if (!activeLayer || activeLayer.locked || !activeLayer.visible) return;
         if (tool === "text") {
             textPositionRef.current = point;
             setTextValue("");
@@ -350,12 +428,37 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
     };
 
     const moveDrawing = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+        const drag = orientationDragRef.current;
+        if (drag) {
+            const point = pointFromEvent(event);
+            const dx = point.x - drag.point.x;
+            const dy = point.y - drag.point.y;
+            let preview = drag.element;
+            if (drag.handle === "move") preview = { ...drag.element, x: drag.element.x + dx, y: drag.element.y + dy };
+            else if (drag.handle === "heading") preview = { ...drag.element, angleDegrees: canvasOrientationAngle(drag.element, point) };
+            else if (drag.handle === "gaze") preview = { ...drag.element, gazeAngleDegrees: canvasOrientationAngle(drag.element, point) };
+            else if (drag.handle === "motion") preview = { ...drag.element, motionAngleDegrees: canvasOrientationAngle(drag.element, point), motionDistance: Math.max(32, Math.hypot(point.x - drag.element.x, point.y - drag.element.y)) };
+            orientationPreviewRef.current = preview;
+            const context = canvasRef.current?.getContext("2d");
+            if (context) renderDraft(context, documentState, imageElements, selectedLayerId, activeStroke, scratchRef.current || undefined, drag.element.id, canvasScale, preview);
+            return;
+        }
         if (!activeStroke) return;
         const point = pointFromEvent(event);
         setActiveStroke((stroke) => stroke ? stroke.points ? { ...stroke, points: [...stroke.points, point] } : { ...stroke, endX: point.x, endY: point.y } : null);
     };
 
     const finishDrawing = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+        const drag = orientationDragRef.current;
+        if (drag) {
+            const preview = orientationPreviewRef.current;
+            orientationDragRef.current = null;
+            orientationPreviewRef.current = null;
+            if (preview && (preview.x !== drag.element.x || preview.y !== drag.element.y || preview.angleDegrees !== drag.element.angleDegrees || preview.gazeAngleDegrees !== drag.element.gazeAngleDegrees || preview.motionAngleDegrees !== drag.element.motionAngleDegrees || preview.motionDistance !== drag.element.motionDistance)) {
+                commit({ ...documentState, layers: documentState.layers.map((layer) => layer.id === drag.layerId ? { ...layer, elements: layer.elements.map((element) => element.id === drag.element.id ? preview : element) } : layer) });
+            }
+            return;
+        }
         if (!activeStroke || !activeLayer) return;
         const point = pointFromEvent(event);
         const element = activeStroke.points
@@ -363,6 +466,17 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
             : { ...activeStroke, endX: point.x, endY: point.y };
         setActiveStroke(null);
         changeLayer(activeLayer.id, (layer) => ({ ...layer, elements: [...layer.elements, element] }));
+    };
+
+    const cancelDrawing = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+        if (orientationDragRef.current) {
+            orientationDragRef.current = null;
+            orientationPreviewRef.current = null;
+            const context = canvasRef.current?.getContext("2d");
+            if (context) renderDraft(context, documentState, imageElements, selectedLayerId, activeStroke, scratchRef.current || undefined, selectedObject?.elementId, canvasScale);
+            return;
+        }
+        finishDrawing(event);
     };
 
     const downloadPng = async () => {
@@ -400,6 +514,23 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
         border: `1px solid ${active ? "var(--brand-accent)" : "var(--glass-border)"}`,
     });
     const panelStyle = { background: "transparent", color: theme.node.text, borderColor: "var(--glass-border)" };
+    const orientationField = (label: string, field: OrientationField, minimum: number, maximum: number) => {
+        if (!selectedOrientationElement) return null;
+        const value = selectedOrientationElement[field];
+        return <label key={field} className="flex items-center justify-between gap-2 text-[11px]"><span className="min-w-0">{label}</span><input key={`${selectedOrientationElement.id}-${field}-${value ?? ""}`} aria-label={label} type="number" min={minimum} max={maximum} disabled={selectedLayer?.locked || !selectedLayer?.visible} defaultValue={value ?? 0} onBlur={(event) => {
+            const nextValue = Number(event.currentTarget.value);
+            if (Number.isFinite(nextValue)) updateSelectedOrientation({ [field]: Math.max(minimum, Math.min(maximum, nextValue)) } as Partial<CanvasDraftElement>);
+        }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} className="h-8 w-[78px] shrink-0 rounded-md border px-2 text-xs outline-none" style={panelStyle} /></label>;
+    };
+    const deleteSelectedOrientation = () => {
+        if (!selectedObject || !selectedOrientationElement || selectedLayer?.locked || !selectedLayer?.visible) return;
+        commit({ ...documentState, layers: documentState.layers.map((layer) => layer.id === selectedObject.layerId ? { ...layer, elements: layer.elements.filter((element) => element.id !== selectedObject.elementId) } : layer) });
+        setSelectedObject(null);
+    };
+    const changeColor = (nextColor: string) => {
+        setColor(nextColor);
+        if (selectedOrientationElement) updateSelectedOrientation({ color: nextColor });
+    };
 
     return (
         <>
@@ -409,7 +540,7 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
                     <div className="flex min-w-0 items-center gap-3">
                         <span className="grid size-8 shrink-0 place-items-center rounded-lg" style={{ background: "var(--brand-accent-soft)", color: "var(--brand-accent)" }}><Brush className="size-4" /></span>
                         <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold">画布草稿</div>
+                            <div className="truncate text-sm font-semibold">{documentState.kind === "orientation-diagram" ? "方位图" : "画布草稿"}</div>
                             <div className="text-[10px] opacity-50">{documentState.width} × {documentState.height} px · 图层 {documentState.layers.length}</div>
                         </div>
                     </div>
@@ -427,6 +558,10 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
                     <aside className="flex w-[62px] shrink-0 flex-col items-center gap-1 border-r py-3" style={{ borderColor: theme.toolbar.border }}>
                         {TOOL_OPTIONS.map(({ value, label, Icon }) => (
                             <button key={value} type="button" title={label} aria-label={label} onClick={() => setTool(value)} className="grid size-10 place-items-center rounded-lg" style={buttonStyle(tool === value)}><Icon className="size-4" /></button>
+                        ))}
+                        <span className="my-1 h-px w-8" style={{ background: theme.toolbar.border }} />
+                        {ORIENTATION_TOOL_OPTIONS.map(({ value, label, Icon }) => (
+                            <button key={value} type="button" title={label} aria-label={label} disabled={value !== "select" && (!activeLayer || activeLayer.locked || !activeLayer.visible)} onClick={() => setTool(value)} className="grid size-11 place-items-center rounded-lg disabled:opacity-35" style={buttonStyle(tool === value)}><Icon className="size-4" /></button>
                         ))}
                         <span className="my-1 h-px w-8" style={{ background: theme.toolbar.border }} />
                         <button type="button" title="导入图片图层" aria-label="导入图片图层" onClick={() => fileInputRef.current?.click()} className="grid size-10 place-items-center rounded-lg" style={buttonStyle()}><ImagePlus className="size-4" /></button>
@@ -453,20 +588,36 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
                                 {documentState.background === "white" ? "白色背景" : "透明背景"}
                             </button>
                             <span className="mx-0.5 h-6 w-px" style={{ background: theme.toolbar.border }} />
-                            <div className="flex items-center gap-1.5 text-xs opacity-75"><span>颜色</span><div className="flex items-center gap-1">{COLOR_SWATCHES.map((swatch) => <button key={swatch} type="button" aria-label={`选择颜色 ${swatch}`} title={swatch} onClick={() => setColor(swatch)} className="size-4 rounded-full border" style={{ background: swatch, borderColor: color === swatch ? theme.node.activeStroke : theme.toolbar.border, boxShadow: color === swatch ? `0 0 0 1px ${theme.node.activeStroke}` : undefined }} />)}</div><input aria-label="自定义颜色" type="color" value={color} onChange={(event) => setColor(event.target.value)} className="size-7 cursor-pointer rounded border-0 bg-transparent p-0" /></div>
+                            <div className="flex items-center gap-1.5 text-xs opacity-75"><span>颜色</span><div className="flex items-center gap-1">{COLOR_SWATCHES.map((swatch) => <button key={swatch} type="button" aria-label={`选择颜色 ${swatch}`} title={swatch} onClick={() => changeColor(swatch)} className="size-4 rounded-full border" style={{ background: swatch, borderColor: color === swatch ? theme.node.activeStroke : theme.toolbar.border, boxShadow: color === swatch ? `0 0 0 1px ${theme.node.activeStroke}` : undefined }} />)}</div><input aria-label="自定义颜色" type="color" value={color} onChange={(event) => changeColor(event.target.value)} className="size-7 cursor-pointer rounded border-0 bg-transparent p-0" /></div>
                             <label className="flex items-center gap-2 text-xs opacity-75">粗细<input aria-label="笔触粗细" type="range" min={1} max={48} value={width} onChange={(event) => setWidth(Number(event.target.value))} className="w-20 accent-current" /><span className="w-5 tabular-nums">{width}</span></label>
                             <label className="flex items-center gap-2 text-xs opacity-75">不透明<input aria-label="笔触不透明度" type="range" min={10} max={100} value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} className="w-20 accent-current" /><span className="w-8 tabular-nums">{opacity}%</span></label>
                         </div>
 
                         <div ref={areaRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-5" style={{ background: theme.canvas.background }}>
                             <div className="relative shrink-0 overflow-hidden shadow-[0_12px_36px_rgba(0,0,0,.22)]" style={{ width: documentState.width * canvasScale, height: documentState.height * canvasScale, background: documentState.background === "white" ? "#fff" : `repeating-conic-gradient(${theme.canvas.background} 0% 25%, ${theme.node.stroke} 0% 50%) 50% / 18px 18px` }}>
-                                <canvas ref={canvasRef} tabIndex={0} aria-label="草稿绘图区" className="block h-full w-full touch-none outline-none" style={{ cursor: tool === "text" ? "text" : tool === "eraser" ? "cell" : "crosshair" }} onPointerDown={(event) => { event.currentTarget.focus({ preventScroll: true }); startDrawing(event); }} onPointerMove={moveDrawing} onPointerUp={finishDrawing} onPointerCancel={finishDrawing} />
+                                <canvas ref={canvasRef} tabIndex={0} aria-label={documentState.kind === "orientation-diagram" ? "方位图编辑画布" : "草稿绘图区"} className="block h-full w-full touch-none outline-none" style={{ cursor: tool === "select" ? "grab" : tool === "text" ? "text" : tool === "eraser" ? "cell" : "crosshair" }} onPointerDown={(event) => { event.currentTarget.focus({ preventScroll: true }); startDrawing(event); }} onPointerMove={moveDrawing} onPointerUp={finishDrawing} onPointerCancel={cancelDrawing} />
                             </div>
-                            <span className="pointer-events-none absolute bottom-2 left-3 text-[10px] opacity-40">{tool === "text" ? "点击画布放置文字" : "在画布上拖动绘制"}</span>
+                            <span className="pointer-events-none absolute bottom-2 left-3 text-[10px] opacity-40">{tool === "select" ? "拖动对象移动 · 拖动圆点调整方向" : tool === "character" || tool === "camera" || tool === "object" || tool === "segment" ? "点击画布放置对象" : tool === "text" ? "点击画布放置文字" : "在画布上拖动绘制"}</span>
                         </div>
                     </section>
 
                     <aside className="flex w-[230px] shrink-0 flex-col border-l" style={{ borderColor: theme.toolbar.border }}>
+                        {selectedOrientationElement ? <div className="space-y-2 border-b p-3" style={{ borderColor: theme.toolbar.border }}>
+                            <div className="flex items-center justify-between"><span className="text-xs font-semibold">对象属性</span><button type="button" aria-label="删除方位对象" title="删除对象" disabled={selectedLayer?.locked || !selectedLayer?.visible} onClick={deleteSelectedOrientation} className="grid size-7 place-items-center rounded disabled:opacity-35" style={{ color: theme.node.muted }}><Trash2 className="size-3.5" /></button></div>
+                            <label className="block text-[11px]">名称<Input key={`${selectedOrientationElement.id}-name-${selectedOrientationElement.text || ""}`} aria-label="对象名称" size="small" maxLength={80} disabled={selectedLayer?.locked || !selectedLayer?.visible} defaultValue={selectedOrientationElement.text} onBlur={(event) => updateSelectedOrientation({ text: event.currentTarget.value.trim() || "未命名对象" })} onPressEnter={(event) => event.currentTarget.blur()} className="mt-1" /></label>
+                            {orientationField(selectedOrientationElement.type === "segment" ? "走向角（°）" : "朝向角（°）", "angleDegrees", 0, 359)}
+                            {selectedOrientationElement.type === "character" && selectedOrientationElement.gazeAngleDegrees === undefined ? <button type="button" onClick={() => updateSelectedOrientation({ gazeAngleDegrees: selectedOrientationElement.angleDegrees ?? 0 })} className="h-8 w-full rounded-md border text-[11px]" style={buttonStyle()}>添加独立视线</button> : null}
+                            {selectedOrientationElement.type === "character" && selectedOrientationElement.gazeAngleDegrees !== undefined ? <>{orientationField("视线方向（°）", "gazeAngleDegrees", 0, 359)}<button type="button" onClick={() => removeSelectedOrientationFields(["gazeAngleDegrees"])} className="h-8 w-full rounded-md border text-[11px]" style={buttonStyle()}>移除独立视线</button></> : null}
+                            {selectedOrientationElement.type === "camera" ? orientationField("镜头视角（°）", "viewAngleDegrees", 10, 160) : null}
+                            {selectedOrientationElement.motionAngleDegrees === undefined ? <button type="button" onClick={() => updateSelectedOrientation({ motionAngleDegrees: 90, motionDistance: 160 })} className="h-8 w-full rounded-md border text-[11px]" style={buttonStyle()}>添加移动路线</button> : <>
+                                {orientationField("移动方向（°）", "motionAngleDegrees", 0, 359)}
+                                {orientationField("移动距离（px）", "motionDistance", 32, 1100)}
+                                <button type="button" onClick={() => removeSelectedOrientationFields(["motionAngleDegrees", "motionDistance"])} className="h-8 w-full rounded-md border text-[11px]" style={buttonStyle()}>移除移动路线</button>
+                            </>}
+                            {selectedOrientationElement.type === "object" ? <>{orientationField("宽度（px）", "objectWidth", 50, 800)}{orientationField("高度（px）", "objectHeight", 30, 600)}</> : null}
+                            {selectedOrientationElement.type === "segment" ? orientationField("长度（px）", "objectWidth", 64, 900) : null}
+                            <div className="text-[10px] leading-4 opacity-50">角度从画面上方起顺时针计算。拖动对象移动，拖动方向圆点旋转。</div>
+                        </div> : null}
                         <div className="flex h-[54px] items-center justify-between border-b px-3" style={{ borderColor: theme.toolbar.border }}>
                             <div><div className="text-xs font-semibold">图层</div><div className="text-[10px] opacity-45">上层内容显示在前</div></div>
                             <button type="button" title="添加图层" onClick={addLayer} className="grid size-8 place-items-center rounded-md" style={buttonStyle()}><Plus className="size-4" /></button>

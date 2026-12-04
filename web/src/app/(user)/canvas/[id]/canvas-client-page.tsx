@@ -99,6 +99,7 @@ import {
     type CanvasDirectorPanorama,
     type CanvasDirectorVideo,
     type CanvasDraftDocument,
+    type CanvasOrientationObjectInput,
     type CanvasImageGenerationType,
     type CanvasNodeData,
     type CanvasNodeMetadata,
@@ -110,6 +111,7 @@ import {
     type SelectionBox,
     type ViewportTransform,
 } from "../types";
+import { createOrientationDiagramDraft } from "../utils/canvas-orientation";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -4117,7 +4119,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 };
             };
 
-            const isAgentWriteAction = action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_voice_preset" || action.name === "update_voice_preset" || action.name === "delete_voice_preset" || action.name === "create_text_node" || action.name === "import_image_data" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "delete_nodes" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes" || action.name === "merge_images";
+            const isAgentWriteAction = action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_voice_preset" || action.name === "update_voice_preset" || action.name === "delete_voice_preset" || action.name === "create_text_node" || action.name === "create_orientation_diagram" || action.name === "import_image_data" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "delete_nodes" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes" || action.name === "merge_images";
             const autoTitlePending = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.autoTitlePending === true;
             if (autoTitlePending && action.name !== "create_primary_script_node" && isAgentWriteAction) {
                 updateProject(projectId, { autoTitlePending: false });
@@ -4328,6 +4330,25 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                         renameProject(projectId, projectTitle);
                     }
                     return { ok: true, nodeId: node.id, connectionIds: createdConnections.map((connection) => connection.id), node: canvasAgentNodeSummary(node) };
+                }
+
+                if (action.name === "create_orientation_diagram") {
+                    const sourceNodeIds = stringValues("sourceNodeIds");
+                    const missingNodeId = validateNodeIds(sourceNodeIds);
+                    if (missingNodeId) return missingNodeResult(missingNodeId);
+                    const sourceNodes = sourceNodeIds.map((nodeId) => getNode(nodeId)!);
+                    const draft = createOrientationDiagramDraft(args.objects as CanvasOrientationObjectInput[]);
+                    const nodeCenter = nextNodeCenter(CanvasNodeType.Draft, sourceNodes);
+                    const node = createCanvasNode(CanvasNodeType.Draft, nodeCenter, { status: "idle", draft });
+                    const title = stringValue("title");
+                    node.title = title || "方位图";
+                    node.titleCustomized = Boolean(title);
+                    const createdConnections = sourceNodeIds.map((sourceNodeId) => ({ id: nanoid(), fromNodeId: sourceNodeId, toNodeId: node.id }));
+                    commitNodes([...nodesRef.current, node]);
+                    commitConnections([...connectionsRef.current, ...createdConnections]);
+                    selectOnly(node.id);
+                    openDraftEditor(node.id);
+                    return { ok: true, nodeId: node.id, connectionIds: createdConnections.map((connection) => connection.id), message: "方位图草稿已创建并打开。完成草稿后可将 PNG 用作图片或视频参考。", node: canvasAgentNodeSummary(node) };
                 }
 
                 if (action.name === "import_image_data") {
@@ -4649,7 +4670,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 return { ok: false, code: "tool_error", message: error instanceof Error ? error.message : "画布工具执行失败" };
             }
         },
-        [agentEffectiveConfig, appendImportedImageNode, createGroupFromSelection, currentProject?.title, deleteConnection, deleteNodes, focusCanvasPosition, getCanvasCenter, handleGenerateNode, isAiConfigReady, projectId, renameProject, resolvedAgentConfig.autoGenerateImage, resolvedAgentConfig.autoGenerateVideo, resolvedAgentConfig.autoGenerateAudio, updateProject],
+        [agentEffectiveConfig, appendImportedImageNode, createGroupFromSelection, currentProject?.title, deleteConnection, deleteNodes, focusCanvasPosition, getCanvasCenter, handleGenerateNode, isAiConfigReady, openDraftEditor, projectId, renameProject, resolvedAgentConfig.autoGenerateImage, resolvedAgentConfig.autoGenerateVideo, resolvedAgentConfig.autoGenerateAudio, updateProject],
     );
 
     // 桥连接挂在画布页本身：页面一加载就向 canvas-bridge 注册，

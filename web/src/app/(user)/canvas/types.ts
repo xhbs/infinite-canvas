@@ -35,9 +35,26 @@ export type CameraControlOptions = {
 
 export type CanvasDraftPoint = { x: number; y: number };
 
+export type CanvasOrientationObjectType = "character" | "camera" | "object" | "segment";
+
+export type CanvasOrientationObjectInput = {
+    type: CanvasOrientationObjectType;
+    name: string;
+    x: number;
+    y: number;
+    angleDegrees?: number;
+    gazeAngleDegrees?: number;
+    viewAngleDegrees?: number;
+    motionAngleDegrees?: number;
+    motionDistance?: number;
+    width?: number;
+    height?: number;
+    color?: string;
+};
+
 export type CanvasDraftElement = {
     id: string;
-    type: "pencil" | "marker" | "eraser" | "line" | "arrow" | "rectangle" | "ellipse" | "text";
+    type: "pencil" | "marker" | "eraser" | "line" | "arrow" | "rectangle" | "ellipse" | "text" | CanvasOrientationObjectType;
     x: number;
     y: number;
     endX?: number;
@@ -47,6 +64,13 @@ export type CanvasDraftElement = {
     color: string;
     size: number;
     opacity: number;
+    angleDegrees?: number;
+    gazeAngleDegrees?: number;
+    viewAngleDegrees?: number;
+    motionAngleDegrees?: number;
+    motionDistance?: number;
+    objectWidth?: number;
+    objectHeight?: number;
 };
 
 export type CanvasDraftImageLayer = {
@@ -73,6 +97,7 @@ export type CanvasDraftDocument = {
     height: number;
     background: "white" | "transparent";
     completed: boolean;
+    kind?: "orientation-diagram";
     layers: CanvasDraftLayer[];
 };
 

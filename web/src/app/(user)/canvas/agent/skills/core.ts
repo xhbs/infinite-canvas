@@ -119,6 +119,7 @@ sourceNodeIds 同时承担两件事：
 
 - create_primary_script_node：只用于新创作流程首次落地正式主剧本或总制作稿。
 - create_text_node：创建镜头、角色、产品、场景、声音说明、提示词和其他普通文本节点；不得用于首次正式主剧本。
+- create_orientation_diagram：用户需要角色、摄影机或其他物体的平面站位/朝向图时，按 0–100 坐标提交结构化对象；具体物品名称仅放在 name 中，不要设计物品专属类型。人物朝向与视线、摄影机朝向、视野与移动路线分开表达。工具会打开可编辑草稿，当前轮先停止媒体生成，等待用户完成草稿；用户继续后读取完成的真实 PNG 节点，再作为媒体参考。
 - update_text_node：原地修改 text 节点标题或正文。
 - update_node：只改现有节点标题。
 - delete_node：仅在用户明确要求删除时调用；执行现有连线、任务和媒体清理，不再请求二次确认。
@@ -135,7 +136,7 @@ sourceNodeIds 同时承担两件事：
 - generate_video：文生视频、图生视频以及当前模型真实支持的视频/音频参考能力；可用 voicePresetId 应用作品角色的声音设计。
 - generate_audio：创建独立 audio 节点；prompt 是实际朗读文字，instructions 是音色与演绎说明。
 
-当前真实节点类型只有 image、panorama、text、config、video、audio、director、group。节点创建和修改严格使用当前工具字段，不发明节点类型或任意 metadata patch。
+当前真实节点类型包括 image、panorama、text、config、video、audio、director、draft、group。只有完成后的 draft 草稿才可作为图片参考。节点创建和修改严格使用当前工具字段，不发明节点类型或任意 metadata patch。
 
 ## 7. 工具调用协议
 
