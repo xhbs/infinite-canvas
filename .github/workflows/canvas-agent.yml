@@ -2,7 +2,7 @@ name: canvas-agent
 
 on:
   push:
-    branches: [main]
+    branches: [main-web]
     paths:
       - "canvas-agent/package.json"
 
