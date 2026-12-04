@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button, Pagination, Spin, theme as antdTheme } from "antd";
 import { RefreshCw } from "lucide-react";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { isDesktopApp } from "@/services/desktop-media-storage";
 import { fetchNodeAICallLogs, type AICallLog } from "@/services/api/ai-logs";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -62,7 +63,7 @@ export function CanvasNodeLogs({ nodeId, running }: { nodeId: string; running: b
     return (
         <div className="flex h-full min-h-0 flex-col gap-3" style={{ color: theme.node.text }}>
             <div className="flex items-center justify-between gap-2">
-                <span className="text-xs" style={{ color: theme.node.placeholder }}>服务器日志 · 共 {total} 条{running ? " · 每 5 秒刷新" : ""}</span>
+                <span className="text-xs" style={{ color: theme.node.placeholder }}>{isDesktopApp() ? "本地日志" : "服务器日志"} · 共 {total} 条{running ? " · 每 5 秒刷新" : ""}</span>
                 <Button type="text" size="small" loading={loading} icon={<RefreshCw className="size-3.5" />} onClick={() => setRevision((value) => value + 1)}>刷新</Button>
             </div>
             {error ? <div role="alert" className="text-xs" style={{ color: colors.colorError }}>{error}</div> : null}

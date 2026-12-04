@@ -10,5 +10,6 @@ data/
 *.tsbuildinfo
 web/public/InfiniteCanvas-ComfyBridge*
 /web/release/
+.desktop-package/
 .DS_Store
 .idea

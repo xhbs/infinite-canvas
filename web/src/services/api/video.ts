@@ -133,6 +133,10 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         : undefined;
     const translation = await findParameterTranslation({...config,model});
     const input = normalizeVideoReferenceInput(references);
+    const upyun = loadUpyunReferenceStorage();
+    if (upyun.enabled && (input.references.length || input.videoReferences.length || input.firstFrame || input.lastFrame) && !isUpyunReferenceStorageReady(upyun)) {
+        throw new VideoRequestError("又拍云参考素材配置不完整，请检查操作员、密码、服务名和公开 HTTPS 地址");
+    }
     if (createOptions.draftTaskId) input.videoReferences = [];
     try {
         input.videoReferences = await prepareVideoReferences(input.videoReferences, createOptions);
@@ -234,7 +238,7 @@ async function createTranslatedVideoTask(config: AiConfig, match: MatchedTransla
             negativePrompt: config.videoNegativePrompt,
             generateAudio: boolConfig(config.videoGenerateAudio, true),
             watermark: boolConfig(config.videoWatermark, false),
-            images: await Promise.all(references.references.map(imageURL)),
+            images: await prepareReferenceBatch(references.references.map(imageURL)),
             videos: await Promise.all(references.videoReferences.map((reference) => elementReferenceToInputUrl({ ...reference, kind: "video" }))),
             audios: await Promise.all(references.audioReferences.map(mediaURL)),
             firstFrame: references.firstFrame ? await imageURL(references.firstFrame) : "",
@@ -611,7 +615,7 @@ async function createVideoRequestBody(config: AiConfig, model: string, prompt: s
     if (tokenDance || apimartWan3 || supportsVideoAudioGeneration(model)) body.append("video_generate_audio", String(boolConfig(config.videoGenerateAudio, false)));
     if (tokenDance) body.append("video_watermark", String(boolConfig(config.videoWatermark, false)));
     const imageReferenceLimit = kieKlingOmni === "text-to-video" ? 0 : kieKlingOmni === "reference-to-video" ? input.references.length : kieKlingOmni === "transformation" ? 4 : kling ? 2 : input.references.length;
-    const files = await Promise.all(input.references.slice(0, imageReferenceLimit).map((image) => imageReferenceToFormValue(image, options)));
+    const files = await prepareReferenceBatch(input.references.slice(0, imageReferenceLimit).map((image) => imageReferenceToFormValue(image, options)));
     files.forEach((file) => body.append("input_reference[]", file));
     if (!kling && input.firstFrame) body.append("first_frame_url", await imageReferenceToFormValue(input.firstFrame, options));
     if (!kling && input.lastFrame) body.append("last_frame_url", await imageReferenceToFormValue(input.lastFrame, options));
@@ -660,11 +664,11 @@ async function createMiniMaxH3VideoRequestBody(config: AiConfig, model: string, 
             { reference: input.firstFrame, role: "first_frame" },
             { reference: input.lastFrame, role: "last_frame" },
         ].filter((item): item is { reference: ReferenceImage; role: string } => Boolean(item.reference));
-        const urls = await Promise.all(frames.map((item) => miniMaxReferenceValue(imageReferenceToFormValue(item.reference, options))));
+        const urls = await prepareReferenceBatch(frames.map((item) => miniMaxReferenceValue(imageReferenceToFormValue(item.reference, options))));
         frames.forEach((item, index) => content.push({ type: "image_url", image_url: { url: urls[index] }, role: item.role }));
     } else if (hasReferences) {
-        const [images, videos, audios] = await Promise.all([
-            Promise.all(input.references.map((reference) => miniMaxReferenceValue(imageReferenceToFormValue(reference, options)))),
+        const [images, videos, audios] = await prepareReferenceBatch([
+            prepareReferenceBatch(input.references.map((reference) => miniMaxReferenceValue(imageReferenceToFormValue(reference, options)))),
             Promise.all(input.videoReferences.map((reference) => miniMaxReferenceValue(mediaReferenceToFormValue(reference)))),
             Promise.all(input.audioReferences.map((reference) => miniMaxReferenceValue(mediaReferenceToFormValue(reference)))),
         ]);
@@ -844,6 +848,14 @@ function normalizeVideoReferenceInput(input: ReferenceImage[] | VideoReferenceIn
     return { references: input.references || [], videoReferences: input.videoReferences || [], audioReferences: input.audioReferences || [], firstFrame: input.firstFrame || null, lastFrame: input.lastFrame || null };
 }
 
+async function prepareReferenceBatch<T>(requests: Promise<T>[]): Promise<T[]> {
+    const results = await Promise.allSettled(requests);
+    return results.map((result) => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+    });
+}
+
 async function prepareVideoReferences(references: ReferenceVideo[], options: VideoTaskCreateOptions) {
     const upyun = loadUpyunReferenceStorage();
     if (!isUpyunReferenceStorageReady(upyun)) return references;
@@ -1008,6 +1020,8 @@ function unwrapVideoResponse(payload: ApiVideoResponse): VideoResponse {
         if (!payload.data || Array.isArray(payload.data)) throw new Error("接口没有返回视频任务");
         return normalizeVideoResponse(payload.data);
     }
+    const record = flattenVideoResponseRecord(payload);
+    if (firstTaskId(record) && isFailedVideoStatus(firstString(record.status, record.state, record.task_status))) return normalizeVideoResponse(record);
     const error = videoPayloadErrorMessage(payload);
     if (error) throw new VideoRequestError(error, payload);
     if (payload.error?.message) throw new VideoRequestError(payload.error.message, payload);

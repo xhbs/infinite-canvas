@@ -1,4 +1,4 @@
-import type { CanvasProjectRecord, DesktopApiRequest, DesktopExternalRequest, DesktopFileSaveResult, DesktopMedia, DesktopNetworkRequest, DesktopNetworkResponse } from "../shared/desktop-api";
+import type { CanvasProjectRecord, DesktopAICallLogInput, DesktopAICallLogList, DesktopApiRequest, DesktopExternalRequest, DesktopFileSaveResult, DesktopMedia, DesktopNetworkRequest, DesktopNetworkResponse, DesktopUpyunReferenceDeleteRequest, DesktopUpyunReferenceObject, DesktopUpyunReferenceUploadRequest } from "../shared/desktop-api";
 import type { DesktopMcpInfo, DesktopMcpRequest, DesktopMcpResult } from "../shared/desktop-api";
 
 declare global {
@@ -38,6 +38,14 @@ declare global {
                 requestProvider: (request: DesktopNetworkRequest) => Promise<DesktopNetworkResponse>;
                 requestExternal: (request: DesktopExternalRequest) => Promise<DesktopNetworkResponse>;
                 abort: (requestId: string) => void;
+            };
+            upyun: {
+                upload: (request: DesktopUpyunReferenceUploadRequest) => Promise<DesktopUpyunReferenceObject>;
+                delete: (request: DesktopUpyunReferenceDeleteRequest) => Promise<void>;
+            };
+            logs: {
+                add: (log: DesktopAICallLogInput) => Promise<void>;
+                list: (nodeId: string, page: number, pageSize: number) => Promise<DesktopAICallLogList>;
             };
             lifecycle: {
                 onFlushRequested: (callback: () => void) => () => void;

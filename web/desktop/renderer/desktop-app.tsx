@@ -50,7 +50,7 @@ export function DesktopApp() {
 
     return (
         <DesktopProviders>
-            <div className="h-dvh w-full overflow-hidden">
+            <div className="desktop-app-shell h-dvh w-full overflow-hidden">
                 <div className="desktop-window-drag-region fixed left-0 top-0 z-[3000] h-8 w-[calc(100%-138px)]" />
                 <CanvasDesktopRouteProvider value={route}>
                     {route.page === "image" ? <ImagePage /> : route.projectId ? <CanvasClientPage key={route.projectId} projectId={route.projectId} /> : <CanvasProjectsPage />}

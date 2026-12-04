@@ -21,7 +21,7 @@ export function finishAIStreamLog(response: Response, payload: unknown, error?: 
 function warnLogFailure() {
     if (warned) return;
     warned = true;
-    console.warn("AI 请求日志未能保存到服务器，请检查日志接口或匿名会话；生成请求不受影响。");
+    console.warn("AI 请求日志未能保存；生成请求不受影响。");
 }
 
 async function requestLogs<T>(token: string, query: string, init: RequestInit): Promise<T> {
@@ -37,6 +37,7 @@ async function requestLogs<T>(token: string, query: string, init: RequestInit): 
 }
 
 export function fetchNodeAICallLogs(nodeId: string, page: number, pageSize = 20, signal?: AbortSignal) {
+    if (isDesktopApp()) return window.infiniteCanvas.logs.list(nodeId, page, pageSize);
     const token = useUserStore.getState().token;
     const query = new URLSearchParams({ nodeId, page: String(page), pageSize: String(pageSize) });
     return requestLogs<AICallLogList>(token, `?${query}`, { signal });
@@ -151,11 +152,13 @@ async function responseBody(response: Response) {
 }
 
 export async function loggedAIFetch(config: AiConfig, url: string | URL, init: RequestInit = {}, stage: LogStage = "create"): Promise<Response> {
-    if (isDesktopApp()) return fetch(url, init);
-    const target = new URL(String(url), window.location.origin);
-    if (target.origin === window.location.origin && target.pathname.startsWith("/api/v1/")) return fetch(url, init);
-    const token = useUserStore.getState().token;
-    if (!token) void ensureAnonymousStorageSession().catch(warnLogFailure);
+    const desktop = isDesktopApp();
+    if (!desktop) {
+        const target = new URL(String(url), window.location.origin);
+        if (target.origin === window.location.origin && target.pathname.startsWith("/api/v1/")) return fetch(url, init);
+    }
+    const token = desktop ? "" : useUserStore.getState().token;
+    if (!desktop && !token) void ensureAnonymousStorageSession().catch(warnLogFailure);
     const startedAt = Date.now();
     const channel = localChannelForActiveModel(config);
     const context = { ...config.aiLogContext };
@@ -167,16 +170,22 @@ export async function loggedAIFetch(config: AiConfig, url: string | URL, init: R
             catch (readError) { error ||= readError; body = "[响应体读取失败]"; }
             const endedAt = new Date().toISOString();
             const failure = error instanceof Error ? `${error.name}: ${error.message}` : error != null ? String(error) : responseFailure(body) || (response && !response.ok ? `HTTP ${response.status} ${response.statusText}`.trim() : "");
-            await requestLogs(token, "", {
-                method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10000),
-                body: JSON.stringify({
-                    ...context, stage: payload !== undefined ? "response" : stage, endpoint: sanitizer.url(String(url)), method: init.method || "GET",
-                    model: config.model, channelId: channel?.id || config.activeChannelId || "", channelName: channel?.name || "本地直连",
-                    status: response?.status || 0, durationMs: Date.now() - startedAt, startedAt: new Date(startedAt).toISOString(),
-                    completedAt: failure ? "" : endedAt, failedAt: failure ? endedAt : "",
-                    requestBody: sanitizer.body(init.body), responseBody: sanitizer.body(body), error: sanitizer.body(failure).slice(0, 4096),
-                }),
-            });
+            const log = {
+                ...context, stage: payload !== undefined ? "response" : stage, endpoint: sanitizer.url(String(url)), method: init.method || "GET",
+                model: config.model, channelId: channel?.id || config.activeChannelId || "", channelName: channel?.name || "本地直连",
+                status: response?.status || 0, durationMs: Date.now() - startedAt, startedAt: new Date(startedAt).toISOString(),
+                completedAt: failure ? "" : endedAt, failedAt: failure ? endedAt : "",
+                requestBody: sanitizer.body(init.body), responseBody: sanitizer.body(body), error: sanitizer.body(failure).slice(0, 4096),
+            };
+            if (desktop) {
+                if (!context.nodeId) return;
+                await window.infiniteCanvas.logs.add({ ...log, nodeId: context.nodeId });
+            } else {
+                await requestLogs(token, "", {
+                    method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10000),
+                    body: JSON.stringify(log),
+                });
+            }
         } catch { warnLogFailure(); }
     };
     try {

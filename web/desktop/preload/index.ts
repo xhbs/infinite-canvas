@@ -3,11 +3,16 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
     CanvasProjectRecord,
     DesktopApiRequest,
+    DesktopAICallLogInput,
+    DesktopAICallLogList,
     DesktopExternalRequest,
     DesktopFileSaveResult,
     DesktopMedia,
     DesktopNetworkRequest,
     DesktopNetworkResponse,
+    DesktopUpyunReferenceDeleteRequest,
+    DesktopUpyunReferenceObject,
+    DesktopUpyunReferenceUploadRequest,
     DesktopMcpInfo,
     DesktopMcpRequest,
     DesktopMcpResult,
@@ -62,6 +67,17 @@ const api = Object.freeze({
         requestExternal: (request: DesktopExternalRequest) =>
             ipcRenderer.invoke("desktop:network:external", request) as Promise<DesktopNetworkResponse>,
         abort: (requestId: string) => ipcRenderer.send("desktop:network:abort", requestId),
+    }),
+    upyun: Object.freeze({
+        upload: (request: DesktopUpyunReferenceUploadRequest) =>
+            ipcRenderer.invoke("desktop:upyun:upload", request) as Promise<DesktopUpyunReferenceObject>,
+        delete: (request: DesktopUpyunReferenceDeleteRequest) =>
+            ipcRenderer.invoke("desktop:upyun:delete", request) as Promise<void>,
+    }),
+    logs: Object.freeze({
+        add: (log: DesktopAICallLogInput) => ipcRenderer.invoke("desktop:logs:add", log) as Promise<void>,
+        list: (nodeId: string, page: number, pageSize: number) =>
+            ipcRenderer.invoke("desktop:logs:list", nodeId, page, pageSize) as Promise<DesktopAICallLogList>,
     }),
     lifecycle: Object.freeze({
         onFlushRequested: (callback: () => void) => {

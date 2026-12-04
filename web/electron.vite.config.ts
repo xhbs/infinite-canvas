@@ -7,7 +7,7 @@ const webRoot = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
     main: {
-        plugins: [externalizeDepsPlugin()],
+        plugins: [externalizeDepsPlugin({ exclude: ["@modelcontextprotocol/sdk", "nanoid", "zod"] })],
         build: {
             rolldownOptions: {
                 input: resolve(webRoot, "desktop/main/index.ts"),

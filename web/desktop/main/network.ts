@@ -1,11 +1,16 @@
+import { createHash, createHmac } from "node:crypto";
 import type {
     DesktopApiRequest,
     DesktopExternalRequest,
     DesktopNetworkRequest,
     DesktopNetworkResponse,
+    DesktopUpyunReferenceDeleteRequest,
+    DesktopUpyunReferenceObject,
+    DesktopUpyunReferenceUploadRequest,
 } from "../shared/desktop-api";
+import { DESKTOP_UPYUN_API_ORIGIN, DESKTOP_UPYUN_CREDENTIAL_ID } from "../shared/desktop-api";
 import type { CanvasDatabase } from "./database";
-import { CredentialVault } from "./credential-vault";
+import type { CredentialVault } from "./credential-vault";
 
 const CREDENTIAL_PREFIX = "desktop-credential:";
 const MAX_REQUEST_BYTES = 1024 * 1024 * 1024;
@@ -63,6 +68,43 @@ export class DesktopNetwork {
         return this.send({ ...request, url: url.href }, true);
     }
 
+    async uploadUpyunReference(input: DesktopUpyunReferenceUploadRequest): Promise<DesktopUpyunReferenceObject> {
+        const request = validateUpyunUpload(input);
+        const password = this.credentials.resolveForOrigin(DESKTOP_UPYUN_CREDENTIAL_ID, DESKTOP_UPYUN_API_ORIGIN);
+        const uri = upyunUri(request.bucket, request.objectKey);
+        const date = new Date().toUTCString();
+        const response = await this.send({
+            requestId: request.requestId,
+            url: `${DESKTOP_UPYUN_API_ORIGIN}${uri}`,
+            method: "PUT",
+            headers: {
+                Date: date,
+                Authorization: upyunAuthorization(request.operator, password, "PUT", uri, date),
+                "Content-Type": request.mimeType,
+            },
+            body: request.data,
+        }, false, 2 * 60 * 1000);
+        if (![200, 201, 204].includes(response.status)) throw new Error(upyunResponseError("上传", response));
+        return { url: `${request.publicBaseUrl}/${request.objectKey}`, objectKey: request.objectKey };
+    }
+
+    async deleteUpyunReference(input: DesktopUpyunReferenceDeleteRequest): Promise<void> {
+        const request = validateUpyunDelete(input);
+        const password = this.credentials.resolveForOrigin(DESKTOP_UPYUN_CREDENTIAL_ID, DESKTOP_UPYUN_API_ORIGIN);
+        const uri = upyunUri(request.bucket, request.objectKey);
+        const date = new Date().toUTCString();
+        const response = await this.send({
+            requestId: request.requestId,
+            url: `${DESKTOP_UPYUN_API_ORIGIN}${uri}`,
+            method: "DELETE",
+            headers: {
+                Date: date,
+                Authorization: upyunAuthorization(request.operator, password, "DELETE", uri, date),
+            },
+        }, false, 30 * 1000);
+        if (![200, 204, 404].includes(response.status)) throw new Error(upyunResponseError("删除", response));
+    }
+
     abort(requestId: string) {
         if (!REQUEST_ID_PATTERN.test(requestId)) return;
         this.controllers.get(requestId)?.abort();
@@ -92,7 +134,7 @@ export class DesktopNetwork {
         }
     }
 
-    private async send(request: DesktopNetworkRequest, allowRedirect: boolean): Promise<DesktopNetworkResponse> {
+    private async send(request: DesktopNetworkRequest, allowRedirect: boolean, timeoutMs = 15 * 60 * 1000): Promise<DesktopNetworkResponse> {
         const method = request.method.toUpperCase();
         if (!ALLOWED_METHODS.has(method)) throw new Error("桌面网络请求方法无效");
         if (request.body && request.body.byteLength > MAX_REQUEST_BYTES) throw new Error("请求文件超过 1 GiB 限制");
@@ -100,7 +142,7 @@ export class DesktopNetwork {
             throw new Error("网络请求标识无效或重复");
         }
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15 * 60 * 1000);
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         this.controllers.set(request.requestId, controller);
         try {
             const response = await fetch(request.url, {
@@ -158,4 +200,68 @@ export class DesktopNetwork {
             parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31 ||
             parts[0] === 169 && parts[1] === 254;
     }
+}
+
+const UPYUN_BUCKET_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const UPYUN_DESKTOP_KEY_PREFIX = "canvas-reference/desktop/";
+const UPYUN_IMAGE_LIMIT = 50 * 1024 * 1024;
+const UPYUN_VIDEO_LIMIT = 200 * 1024 * 1024;
+
+function validateUpyunUpload(input: DesktopUpyunReferenceUploadRequest) {
+    const request = input as unknown as Record<string, unknown>;
+    const common = validateUpyunFields(request);
+    const publicBaseUrl = typeof request.publicBaseUrl === "string" ? request.publicBaseUrl.trim().replace(/\/+$/, "") : "";
+    let publicUrl: URL;
+    try {
+        publicUrl = new URL(publicBaseUrl);
+    } catch {
+        throw new Error("又拍云公开访问地址必须是有效的 HTTPS 地址");
+    }
+    if (publicUrl.protocol !== "https:" || publicUrl.username || publicUrl.password || publicUrl.search || publicUrl.hash) {
+        throw new Error("又拍云公开访问地址必须是有效的 HTTPS 地址");
+    }
+    const mimeType = typeof request.mimeType === "string" && request.mimeType.trim() ? request.mimeType.trim() : "application/octet-stream";
+    if (!/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw new Error("参考素材 MIME 类型无效");
+    const data = request.data;
+    if (!(data instanceof Uint8Array)) throw new Error("参考素材数据格式无效");
+    const isVideo = mimeType.startsWith("video/");
+    const maxBytes = isVideo ? UPYUN_VIDEO_LIMIT : UPYUN_IMAGE_LIMIT;
+    if (data.byteLength <= 0 || data.byteLength > maxBytes) throw new Error(`参考素材必须大于 0 且不超过 ${isVideo ? 200 : 50} MB`);
+    if (typeof request.requestId !== "string") throw new Error("网络请求标识无效");
+    return { ...common, requestId: request.requestId, publicBaseUrl: publicUrl.href.replace(/\/+$/, ""), mimeType, data };
+}
+
+function validateUpyunDelete(input: DesktopUpyunReferenceDeleteRequest) {
+    const request = input as unknown as Record<string, unknown>;
+    const common = validateUpyunFields(request);
+    if (typeof request.requestId !== "string") throw new Error("网络请求标识无效");
+    return { ...common, requestId: request.requestId };
+}
+
+function validateUpyunFields(request: Record<string, unknown>) {
+    if (!request || typeof request !== "object" || Array.isArray(request)) throw new Error("又拍云请求参数无效");
+    const operator = typeof request.operator === "string" ? request.operator.trim() : "";
+    const bucket = typeof request.bucket === "string" ? request.bucket.trim() : "";
+    const objectKey = typeof request.objectKey === "string" ? request.objectKey.trim() : "";
+    const segments = objectKey.split("/");
+    if (!operator || operator.length > 180 || !UPYUN_BUCKET_PATTERN.test(bucket)) throw new Error("又拍云配置不完整");
+    if (objectKey.length > 512 || !objectKey.startsWith(UPYUN_DESKTOP_KEY_PREFIX) || segments.some((segment) => !segment || segment === "." || segment === ".." || !/^[\w.-]+$/.test(segment))) {
+        throw new Error("又拍云对象路径无效");
+    }
+    return { operator, bucket, objectKey };
+}
+
+function upyunUri(bucket: string, objectKey: string) {
+    return `/${bucket}/${objectKey.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function upyunAuthorization(operator: string, password: string, method: string, uri: string, date: string) {
+    const passwordDigest = createHash("md5").update(password).digest("hex");
+    const signature = createHmac("sha1", passwordDigest).update(`${method}&${uri}&${date}`).digest("base64");
+    return `UPYUN ${operator}:${signature}`;
+}
+
+function upyunResponseError(action: string, response: DesktopNetworkResponse) {
+    const detail = Buffer.from(response.body).toString("utf8").trim().slice(0, 1024);
+    return `${action}又拍云参考素材失败（HTTP ${response.status}）${detail ? ` ${detail}` : ""}`;
 }

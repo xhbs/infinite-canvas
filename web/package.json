@@ -10,7 +10,7 @@
         "build": "bun run build:bridge && next build",
         "build:desktop": "electron-vite build",
         "build:bridge": "bun ../canvas-agent/scripts/build-comfy-bridge.ts",
-        "package:desktop": "bun run build:desktop && electron-builder --win nsis",
+        "package:desktop": "bun run build:desktop && bun run desktop/package-stage.ts && electron-builder --projectDir .desktop-package --win nsis --x64",
         "rebuild:desktop-native": "electron-rebuild -f -w better-sqlite3",
         "start": "next start",
         "format": "prettier --write .",

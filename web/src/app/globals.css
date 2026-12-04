@@ -759,3 +759,7 @@ header nav a.app-top-nav-link:focus-visible {
 .desktop-window-drag-region {
     -webkit-app-region: drag;
 }
+
+.desktop-app-shell .canvas-topbar {
+    padding-top: 40px;
+}

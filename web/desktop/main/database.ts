@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { CanvasProjectRecord, DesktopMedia } from "../shared/desktop-api";
+import type { CanvasProjectRecord, DesktopAICallLog, DesktopAICallLogInput, DesktopAICallLogList, DesktopMedia } from "../shared/desktop-api";
 
 const MAX_PROJECT_BYTES = 256 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 1024 * 1024 * 1024;
@@ -36,7 +36,15 @@ export class CanvasDatabase {
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
             );
-            PRAGMA user_version = 1;
+            CREATE TABLE IF NOT EXISTS desktop_ai_call_logs (
+                id TEXT PRIMARY KEY NOT NULL,
+                node_id TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_desktop_ai_call_logs_node_started
+                ON desktop_ai_call_logs (node_id, started_at DESC, id DESC);
+            PRAGMA user_version = 2;
         `);
     }
 
@@ -176,6 +184,36 @@ export class CanvasDatabase {
             INSERT INTO desktop_settings (key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `).run(key, value);
+    }
+
+    saveAICallLog(input: DesktopAICallLogInput) {
+        const log: DesktopAICallLog = {
+            ...input,
+            id: randomUUID(),
+            userId: "",
+            userDisplayName: "",
+            failed: Boolean(input.failedAt || input.error || !input.status || input.status >= 400),
+            credits: 0,
+            createdAt: new Date().toISOString(),
+        };
+        this.database.prepare(`
+            INSERT INTO desktop_ai_call_logs (id, node_id, started_at, payload)
+            VALUES (?, ?, ?, ?)
+        `).run(log.id, log.nodeId, log.startedAt, JSON.stringify(log));
+    }
+
+    listNodeAICallLogs(nodeId: string, page: number, pageSize: number): DesktopAICallLogList {
+        const normalizedPage = Number.isInteger(page) ? Math.max(1, page) : 1;
+        const normalizedPageSize = Number.isInteger(pageSize) ? Math.max(1, Math.min(100, pageSize)) : 20;
+        const total = (this.database.prepare("SELECT COUNT(*) AS total FROM desktop_ai_call_logs WHERE node_id = ?")
+            .get(nodeId) as { total: number }).total;
+        const rows = this.database.prepare(`
+            SELECT payload FROM desktop_ai_call_logs
+            WHERE node_id = ?
+            ORDER BY started_at DESC, id DESC
+            LIMIT ? OFFSET ?
+        `).all(nodeId, normalizedPageSize, (normalizedPage - 1) * normalizedPageSize) as Array<{ payload: string }>;
+        return { items: rows.map(({ payload }) => JSON.parse(payload) as DesktopAICallLog), total };
     }
 
     close() {

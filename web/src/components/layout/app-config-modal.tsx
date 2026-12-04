@@ -205,9 +205,12 @@ export function AppConfigModal() {
             saveUserStorageProvider(userStorage);
             saveUserWebDAVStorageProvider(userWebDAVStorage);
         }
-        if (!isDesktopApp()) saveUpyunReferenceStorage(upyunReferenceStorage);
         setSavingConfig(true);
 		try {
+            await saveUpyunReferenceStorage(upyunReferenceStorage);
+            if (isDesktopApp() && upyunReferenceStorage.password.trim()) {
+                setUpyunReferenceStorage((value) => ({ ...value, password: "", passwordConfigured: true }));
+            }
             if (token && !isDesktopApp()) {
                 const configToSave = effectiveMode === "local" && config.channelMode !== "local" ? { ...config, channelMode: "local" as const } : config;
                 const workflowChannels = normalizeLocalChannels(config).filter((channel) => isWorkflowProtocol(channel.protocol));
@@ -678,9 +681,11 @@ export function AppConfigModal() {
                     <section className="mb-5 mt-4 rounded-xl border border-[var(--glass-border)] bg-[var(--glass-surface-subtle)] p-3.5 shadow-[inset_0_1px_0_var(--glass-highlight)]">
                         <div className="flex items-center justify-between gap-3">
                             <div>
-                                <div className="text-sm font-medium">又拍云参考图直传</div>
+                                <div className="text-sm font-medium">又拍云参考素材直传</div>
                                 <div className="mt-1 text-xs text-[var(--muted-foreground)]">
-                                    Chengmeng 等需要公网图片地址的视频模型会在提交任务前上传本次用到的本地参考图；图片由浏览器发送给本机画布，再由本机 Go 服务上传到又拍云，不经过你的低配远程服务器。
+                                    {isDesktopApp()
+                                        ? "将本次用到的本地参考图、首尾帧和参考视频上传到又拍云，已有公网 HTTPS 地址直接使用。任务结束后删除临时副本。"
+                                        : "Chengmeng 等需要公网地址的视频模型会在提交任务前上传本次用到的本地参考图；图片由浏览器发送给本机画布，再由本机 Go 服务上传到又拍云，不经过你的低配远程服务器。"}
                                 </div>
                             </div>
                             <Switch checked={upyunReferenceStorage.enabled} onChange={(enabled) => setUpyunReferenceStorage((value) => ({ ...value, enabled }))} />
@@ -688,12 +693,16 @@ export function AppConfigModal() {
                         {upyunReferenceStorage.enabled ? (
                             <div className="mt-3 grid gap-3 md:grid-cols-2">
                                 <Input value={upyunReferenceStorage.operator} placeholder="又拍云操作员" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, operator: event.target.value }))} />
-                                <Input.Password value={upyunReferenceStorage.password} placeholder="又拍云操作员密码" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, password: event.target.value }))} />
-                                <div className="hidden md:block" />
+                                <Input.Password value={upyunReferenceStorage.password} placeholder={isDesktopApp() && upyunReferenceStorage.passwordConfigured ? "已安全保存，留空保留当前密码" : "又拍云操作员密码"} onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, password: event.target.value }))} />
+                                {isDesktopApp() && upyunReferenceStorage.passwordConfigured
+                                    ? <Button size="small" type="link" className="justify-self-start" onClick={() => setUpyunReferenceStorage((value) => ({ ...value, password: "", passwordConfigured: false }))}>清除已保存密码</Button>
+                                    : <div className="hidden md:block" />}
                                 <Input value={upyunReferenceStorage.bucket} placeholder="服务名 / Bucket" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, bucket: event.target.value }))} />
                                 <Input value={upyunReferenceStorage.publicBaseUrl} placeholder="公开 HTTPS 域名，例如 https://img.example.com" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, publicBaseUrl: event.target.value }))} />
                                 <div className="text-xs text-[var(--muted-foreground)] md:col-span-2">
-                                    配置仅保存在当前浏览器；操作员密码随上传请求发送给本机画布服务，不会存入画布服务器数据库。请使用仅有目标服务上传权限的又拍云操作员。
+                                    {isDesktopApp()
+                                        ? "配置保存在本机，操作员密码使用 Windows 安全存储加密；留空保留已保存密码。操作员需要目标服务的上传和删除权限。"
+                                        : "配置仅保存在当前浏览器；操作员密码随上传请求发送给本机画布服务，不会存入画布服务器数据库。操作员需要目标服务的上传和删除权限。"}
                                 </div>
                             </div>
                         ) : null}
