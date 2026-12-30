@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"strings"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ type CanvasAudioTaskCreateInput struct {
 	UserDisplayName string
 	SourceID        string
 	NodeID          string
+	ProjectID       string
 	ClientTaskID    string
 	Model           string
 	ChannelID       string
@@ -26,6 +28,7 @@ type CanvasAudioTaskCreateInput struct {
 	Endpoint        string
 	ContentType     string
 	RequestBody     string
+	RequestPayload  []byte
 }
 
 func CreateCanvasAudioTask(input CanvasAudioTaskCreateInput) (model.CanvasAudioTask, error) {
@@ -37,6 +40,7 @@ func CreateCanvasAudioTask(input CanvasAudioTaskCreateInput) (model.CanvasAudioT
 		Source:          "canvas",
 		SourceID:        strings.TrimSpace(input.SourceID),
 		NodeID:          strings.TrimSpace(input.NodeID),
+		ProjectID:       strings.TrimSpace(input.ProjectID),
 		Model:           strings.TrimSpace(input.Model),
 		ChannelID:       strings.TrimSpace(input.ChannelID),
 		UserChannelID:   strings.TrimSpace(input.UserChannelID),
@@ -49,6 +53,7 @@ func CreateCanvasAudioTask(input CanvasAudioTaskCreateInput) (model.CanvasAudioT
 		Endpoint:        strings.TrimSpace(input.Endpoint),
 		ContentType:     strings.TrimSpace(input.ContentType),
 		RequestBody:     input.RequestBody,
+		RequestPayload:  base64.StdEncoding.EncodeToString(input.RequestPayload),
 		CreatedAt:       current,
 		UpdatedAt:       current,
 	}
@@ -61,6 +66,7 @@ func CreateCanvasAudioTask(input CanvasAudioTaskCreateInput) (model.CanvasAudioT
 	}
 	if err == nil {
 		WakeVideoTaskPoller()
+		_ = ArchiveCanvasAudioTask(task)
 	}
 	return saved, err
 }

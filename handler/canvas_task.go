@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -62,6 +63,12 @@ func CreateCanvasImageTask(w http.ResponseWriter, r *http.Request) {
 		Fail(w, err.Error())
 		return
 	}
+	if strings.TrimSpace(clientTaskID) != "" {
+		if existing, found, existingErr := service.GetUserCanvasImageTask(user.ID, clientTaskID); existingErr == nil && found {
+			OK(w, service.CanvasImageTaskResponse(existing))
+			return
+		}
+	}
 	modelName := readAIModelFromBody(body, contentType)
 	if strings.TrimSpace(modelName) == "" {
 		Fail(w, "缺少模型名称")
@@ -85,6 +92,7 @@ func CreateCanvasImageTask(w http.ResponseWriter, r *http.Request) {
 		Source:          source,
 		SourceID:        sourceID,
 		NodeID:          nodeID,
+		ProjectID:       canvasProjectID(r, source, sourceID),
 		ClientTaskID:    clientTaskID,
 		Model:           modelName,
 		ChannelID:       channel.ID,
@@ -95,6 +103,7 @@ func CreateCanvasImageTask(w http.ResponseWriter, r *http.Request) {
 		Endpoint:        endpoint,
 		ContentType:     contentType,
 		RequestBody:     summarizeAIRequest(body, contentType),
+		RequestPayload:  body,
 	})
 	if err != nil {
 		log.Printf("create canvas image task failed: user=%s err=%v", user.ID, err)
@@ -102,7 +111,6 @@ func CreateCanvasImageTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, service.CanvasImageTaskResponse(task))
-	go runCanvasImageTask(task, user, body, contentType, task.ChannelID, task.UserChannelID)
 }
 
 func GetCanvasImageTask(w http.ResponseWriter, r *http.Request, id string) {
@@ -185,10 +193,16 @@ func CreateCanvasAudioTask(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "未登录或权限不足")
 		return
 	}
-	body, contentType, endpoint, _, nodeID, sourceID, clientTaskID, prompt, channelID, err := readCanvasTaskAIRequest(r, "/audio/speech")
+	body, contentType, endpoint, source, nodeID, sourceID, clientTaskID, prompt, channelID, err := readCanvasTaskAIRequest(r, "/audio/speech")
 	if err != nil {
 		Fail(w, err.Error())
 		return
+	}
+	if strings.TrimSpace(clientTaskID) != "" {
+		if existing, found, existingErr := service.GetUserCanvasAudioTask(user.ID, clientTaskID); existingErr == nil && found {
+			OK(w, service.CanvasAudioTaskResponse(existing))
+			return
+		}
 	}
 	modelName := readAIModelFromBody(body, contentType)
 	if strings.TrimSpace(modelName) == "" {
@@ -212,6 +226,7 @@ func CreateCanvasAudioTask(w http.ResponseWriter, r *http.Request) {
 		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
 		SourceID:        sourceID,
 		NodeID:          nodeID,
+		ProjectID:       canvasProjectID(r, source, sourceID),
 		ClientTaskID:    clientTaskID,
 		Model:           modelName,
 		ChannelID:       channel.ID,
@@ -221,6 +236,7 @@ func CreateCanvasAudioTask(w http.ResponseWriter, r *http.Request) {
 		Endpoint:        endpoint,
 		ContentType:     contentType,
 		RequestBody:     summarizeAIRequest(body, contentType),
+		RequestPayload:  body,
 	})
 	if err != nil {
 		log.Printf("create canvas audio task failed: user=%s err=%v", user.ID, err)
@@ -228,7 +244,6 @@ func CreateCanvasAudioTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	OK(w, service.CanvasAudioTaskResponse(task))
-	go runCanvasAudioTask(task, user, body, contentType, task.ChannelID, task.UserChannelID)
 }
 
 func GetCanvasAudioTask(w http.ResponseWriter, r *http.Request, id string) {
@@ -261,12 +276,14 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 	task.Progress = 10
 	task.StartedAt = current
 	task, _ = service.SaveCanvasImageTask(task)
+	_ = service.ArchiveCanvasImageTask(task)
 
 	ctx = service.WithAICallLog(ctx, service.AICallLogInput{NodeID: task.NodeID, TaskID: task.ID})
-	payload, status, responseContentType, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
+	payload, status, responseContentType, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, task.ProjectID, task.NodeID, func(progress int) {
 		if progress > task.Progress {
 			task.Progress = min(progress, 99)
 			task, _ = service.SaveCanvasImageTask(task)
+			_ = service.ArchiveCanvasImageTask(task)
 		}
 	})
 	if ctx.Err() != nil {
@@ -288,26 +305,41 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 	}
 	translationInput, _ := service.ReadParameterTranslationInput(body)
 	collectAll := translationInput != nil || allAIProtocolImageResults(task.Model)
-	imageURLs, mimeType, bytes, err := imageURLsFromAIResponse(payload, responseContentType, collectAll, task.Endpoint == "/chat/completions")
+	imageURLs, mimeType, _, err := imageURLsFromAIResponse(payload, responseContentType, collectAll, task.Endpoint == "/chat/completions")
 	if err != nil {
 		saveFailedCanvasImageTask(task, err.Error(), responseDetail)
 		return
 	}
+	privateObjects := make([]service.UploadedStorageObject, 0, len(imageURLs))
+	for index, imageURL := range imageURLs {
+		archived, archiveErr := archiveCanvasTaskMedia(user, imageURL, fmt.Sprintf("%s-%d.png", task.ID, index), mimeType)
+		if archiveErr != nil {
+			saveFailedCanvasImageTask(task, "图片结果归档失败", archiveErr.Error())
+			return
+		}
+		privateObjects = append(privateObjects, archived)
+	}
+	privateURLs := make([]string, 0, len(privateObjects))
+	for _, object := range privateObjects {
+		privateURLs = append(privateURLs, "/api/files/"+object.ID+"/content")
+	}
 	task.Status = "completed"
 	task.Progress = 100
 	task.CompletedAt = taskTime()
-	task.ImageURL = imageURLs[0]
-	if len(imageURLs) > 1 {
-		task.ImageURLs = imageURLs
+	task.ImageURL = privateURLs[0]
+	if len(privateURLs) > 1 {
+		task.ImageURLs = privateURLs
 	}
-	task.StorageKey = ""
-	task.MimeType = mimeType
-	task.Bytes = bytes
+	task.StorageKey = privateObjects[0].StorageKey
+	task.MimeType = privateObjects[0].MimeType
+	task.Bytes = privateObjects[0].Bytes
 	task.Width = 0
 	task.Height = 0
 	task.Error = ""
 	task.ErrorDetail = ""
+	task.RequestPayload = ""
 	_, _ = service.SaveCanvasImageTask(task)
+	_ = service.ArchiveCanvasImageTask(task)
 }
 
 func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []byte, contentType string, channelID string, userChannelID string) {
@@ -321,12 +353,14 @@ func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []
 	task.Progress = 10
 	task.StartedAt = current
 	task, _ = service.SaveCanvasAudioTask(task)
+	_ = service.ArchiveCanvasAudioTask(task)
 
 	ctx = service.WithAICallLog(ctx, service.AICallLogInput{NodeID: task.NodeID, TaskID: task.ID})
-	payload, status, responseContentType, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
+	payload, status, responseContentType, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, task.ProjectID, task.NodeID, func(progress int) {
 		if progress > task.Progress {
 			task.Progress = min(progress, 99)
 			task, _ = service.SaveCanvasAudioTask(task)
+			_ = service.ArchiveCanvasAudioTask(task)
 		}
 	})
 	if ctx.Err() != nil {
@@ -356,10 +390,17 @@ func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []
 			MimeType string `json:"mime_type"`
 		}
 		if json.Unmarshal(payload, &result) == nil && result.AudioURL != "" && (result.Provider == "parameter-translation" || (service.AutoDLModelKind(task.Model) == "audio" && result.Provider == service.ModelChannelProtocolAutoDL)) {
+			archived, archiveErr := archiveCanvasTaskMedia(user, result.AudioURL, task.ID+".audio", firstNonEmpty(result.MimeType, "audio/mpeg"))
+			if archiveErr != nil {
+				saveFailedCanvasAudioTask(task, "音频结果归档失败", archiveErr.Error())
+				return
+			}
 			task.Status, task.Progress, task.CompletedAt = "completed", 100, taskTime()
-			task.AudioURL, task.MimeType, task.ResponseBody = result.AudioURL, result.MimeType, string(payload)
+			task.AudioURL, task.MimeType, task.ResponseBody = "/api/files/"+archived.ID+"/content", archived.MimeType, string(payload)
+			task.StorageKey, task.Bytes = "server:"+archived.ID, archived.Bytes
 			task.Error, task.ErrorDetail = "", ""
 			_, _ = service.SaveCanvasAudioTask(task)
+			_ = service.ArchiveCanvasAudioTask(task)
 			return
 		}
 		saveFailedCanvasAudioTask(task, "音频接口没有返回音频文件", string(payload))
@@ -368,23 +409,36 @@ func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []
 	if task.ContentType != "" && strings.HasPrefix(task.ContentType, "audio/") {
 		mimeType = task.ContentType
 	}
+	archived, archiveErr := archiveCanvasTaskMedia(user, "data:"+mimeType+";base64,"+base64.StdEncoding.EncodeToString(payload), task.ID+".audio", mimeType)
+	if archiveErr != nil {
+		saveFailedCanvasAudioTask(task, "音频结果归档失败", archiveErr.Error())
+		return
+	}
 	task.Status = "completed"
 	task.Progress = 100
 	task.CompletedAt = taskTime()
 	task.ResponseBody = "[binary audio]"
-	task.AudioURL = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(payload)
-	task.StorageKey = ""
-	task.MimeType = mimeType
-	task.Bytes = int64(len(payload))
+	task.AudioURL = "/api/files/" + archived.ID + "/content"
+	task.StorageKey = "server:" + archived.ID
+	task.MimeType = archived.MimeType
+	task.Bytes = archived.Bytes
 	task.Error = ""
 	task.ErrorDetail = ""
+	task.RequestPayload = ""
 	_, _ = service.SaveCanvasAudioTask(task)
+	_ = service.ArchiveCanvasAudioTask(task)
 }
 
-func executeCanvasAIRequest(ctx context.Context, user model.AuthUser, endpoint string, body []byte, contentType string, channelID string, userChannelID string, onProgress ...func(int)) ([]byte, int, string, error) {
+func executeCanvasAIRequest(ctx context.Context, user model.AuthUser, endpoint string, body []byte, contentType string, channelID string, userChannelID string, projectID string, nodeID string, onProgress ...func(int)) ([]byte, int, string, error) {
 	request := httptest.NewRequest(http.MethodPost, "http://canvas.local/api/v1"+endpoint, bytes.NewReader(body))
 	request = request.WithContext(service.WithUser(ctx, user))
 	request.Header.Set("X-Canvas-Node-Request", "true")
+	if projectID != "" {
+		request.Header.Set("X-Canvas-Project-Id", projectID)
+	}
+	if nodeID != "" {
+		request.Header.Set("X-Canvas-Node-Id", nodeID)
+	}
 	if len(onProgress) > 0 {
 		request = request.WithContext(context.WithValue(request.Context(), parameterTranslationProgressKey{}, onProgress[0]))
 	}
@@ -403,12 +457,56 @@ func executeCanvasAIRequest(ctx context.Context, user model.AuthUser, endpoint s
 	return recorder.Body.Bytes(), response.StatusCode, response.Header.Get("Content-Type"), nil
 }
 
+func archiveCanvasTaskMedia(user model.AuthUser, source, filename, contentType string) (service.UploadedStorageObject, error) {
+	var data []byte
+	if strings.HasPrefix(source, "data:") {
+		var err error
+		data, contentType, err = imageCandidateBytes(source)
+		if err != nil {
+			return service.UploadedStorageObject{}, err
+		}
+	} else {
+		parsed, err := url.Parse(strings.TrimSpace(source))
+		if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" {
+			return service.UploadedStorageObject{}, errors.New("生成结果地址无效")
+		}
+		request, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
+		if err != nil {
+			return service.UploadedStorageObject{}, err
+		}
+		response, err := service.SafeProxyHTTPClient().Do(request)
+		if err != nil {
+			return service.UploadedStorageObject{}, err
+		}
+		defer response.Body.Close()
+		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+			return service.UploadedStorageObject{}, fmt.Errorf("下载生成结果失败：HTTP %d", response.StatusCode)
+		}
+		data, err = io.ReadAll(io.LimitReader(response.Body, 201<<20))
+		if err != nil {
+			return service.UploadedStorageObject{}, err
+		}
+		if len(data) == 0 || len(data) > 200<<20 {
+			return service.UploadedStorageObject{}, errors.New("生成结果大小无效")
+		}
+		if strings.TrimSpace(response.Header.Get("Content-Type")) != "" {
+			contentType = strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0])
+		}
+	}
+	if contentType == "" {
+		contentType = http.DetectContentType(data)
+	}
+	return service.UploadStorageObject(service.WithUser(context.Background(), user), filename, contentType, data)
+}
+
 func saveFailedCanvasImageTask(task model.CanvasImageTask, message string, detail string) {
 	task.Status = "failed"
 	task.CompletedAt = taskTime()
 	task.Error = firstNonEmpty(message, "图片生成失败")
 	task.ErrorDetail = detail
+	task.RequestPayload = ""
 	_, _ = service.SaveCanvasImageTask(task)
+	_ = service.ArchiveCanvasImageTask(task)
 }
 
 func saveFailedCanvasAudioTask(task model.CanvasAudioTask, message string, detail string) {
@@ -416,7 +514,9 @@ func saveFailedCanvasAudioTask(task model.CanvasAudioTask, message string, detai
 	task.CompletedAt = taskTime()
 	task.Error = firstNonEmpty(message, "音频生成失败")
 	task.ErrorDetail = detail
+	task.RequestPayload = ""
 	_, _ = service.SaveCanvasAudioTask(task)
+	_ = service.ArchiveCanvasAudioTask(task)
 }
 
 func readCanvasTaskAIRequest(r *http.Request, fallbackEndpoint string) ([]byte, string, string, string, string, string, string, string, string, error) {
@@ -431,7 +531,7 @@ func readCanvasTaskAIRequest(r *http.Request, fallbackEndpoint string) ([]byte, 
 			return nil, "", "", "", "", "", "", "", "", err
 		}
 		endpoint := firstNonEmpty(meta["_canvas_endpoint"], fallbackEndpoint)
-		return body, cleanedContentType, endpoint, meta["_canvas_source"], meta["_canvas_node_id"], meta["_canvas_source_id"], meta["_canvas_task_id"], meta["_canvas_prompt"], meta["_canvas_channel_id"], nil
+		return body, cleanedContentType, endpoint, meta["_canvas_source"], firstNonEmpty(r.Header.Get("X-Canvas-Node-Id"), meta["_canvas_node_id"]), meta["_canvas_source_id"], meta["_canvas_task_id"], meta["_canvas_prompt"], meta["_canvas_channel_id"], nil
 	}
 	var wrapper struct {
 		Endpoint     string          `json:"endpoint"`
@@ -456,7 +556,7 @@ func readCanvasTaskAIRequest(r *http.Request, fallbackEndpoint string) ([]byte, 
 		return nil, "", "", "", "", "", "", "", "", errors.New("任务请求体不能为空")
 	}
 	endpoint := firstNonEmpty(wrapper.Endpoint, fallbackEndpoint)
-	return body, "application/json", endpoint, wrapper.Source, wrapper.NodeID, wrapper.SourceID, firstNonEmpty(wrapper.ClientTaskID, wrapper.TaskID), wrapper.Prompt, wrapper.ChannelID, nil
+	return body, "application/json", endpoint, wrapper.Source, firstNonEmpty(r.Header.Get("X-Canvas-Node-Id"), wrapper.NodeID), wrapper.SourceID, firstNonEmpty(wrapper.ClientTaskID, wrapper.TaskID), wrapper.Prompt, wrapper.ChannelID, nil
 }
 
 func stripCanvasTaskMultipartFields(raw []byte, contentType string, normalizeImages bool) ([]byte, string, map[string]string, error) {
@@ -799,4 +899,12 @@ func readCanvasTaskSources(r *http.Request) []string {
 		}
 	}
 	return result
+}
+
+func canvasProjectID(r *http.Request, source, sourceID string) string {
+	projectID := strings.TrimSpace(r.Header.Get("X-Canvas-Project-Id"))
+	if projectID == "" && strings.EqualFold(strings.TrimSpace(source), "canvas") {
+		projectID = strings.TrimSpace(sourceID)
+	}
+	return projectID
 }

@@ -17,6 +17,25 @@ func UserCanvasProjects(w http.ResponseWriter, r *http.Request) {
 	OK(w, projects)
 }
 
+func GetCanvasProject(w http.ResponseWriter, r *http.Request, id string) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok || user.ID == "" {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	project, err := service.LoadCanvasProject(user.ID, id)
+	if errors.Is(err, service.ErrCanvasProjectNotFound) {
+		FailWithStatus(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, project)
+}
+
 func SaveUserCanvasProject(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Data              json.RawMessage `json:"data"`

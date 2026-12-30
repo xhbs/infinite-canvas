@@ -146,8 +146,20 @@ func PublicStorageConfig() (model.PublicStorageConfig, error) {
 }
 
 // StorageObjectInfo 获取存储对象元数据。
-func StorageObjectInfo(id string) (model.StorageObject, error) {
-	return repository.GetStorageObject(id)
+func StorageObjectInfo(ctx context.Context, id string) (model.StorageObject, error) {
+	object, err := repository.GetStorageObject(id)
+	if err != nil {
+		return model.StorageObject{}, err
+	}
+	if !canAccessStorageObject(ctx, object) {
+		return model.StorageObject{}, gorm.ErrRecordNotFound
+	}
+	return object, nil
+}
+
+func canAccessStorageObject(ctx context.Context, object model.StorageObject) bool {
+	user, ok := UserFromContext(ctx)
+	return ok && user.ID != "" && user.Role != model.UserRoleGuest && object.CreatedBy == user.ID
 }
 
 // SaveCurrentUserStorageProvider 保存用户配置的存储提供商。
@@ -229,6 +241,10 @@ func UploadTemporaryFile(ctx context.Context, body io.Reader, contentType string
 
 // UploadStorageObjectWithProvider 上传对象到存储（可选用户自定义 Provider）。
 func UploadStorageObjectWithProvider(ctx context.Context, filename string, contentType string, data []byte, providerInput *StorageObjectProviderInput) (UploadedStorageObject, error) {
+	user, ok := UserFromContext(ctx)
+	if !ok || user.ID == "" || user.Role == model.UserRoleGuest {
+		return UploadedStorageObject{}, errors.New("请先登录")
+	}
 	settings, err := repository.GetSettings()
 	if err != nil {
 		return UploadedStorageObject{}, err
@@ -258,10 +274,7 @@ func UploadStorageObjectWithProvider(ctx context.Context, filename string, conte
 	if provider.Type == model.StorageProviderTypeWebDAV && ext == ".bin" && strings.HasPrefix(strings.ToLower(contentType), "video/mp4") {
 		ext = ".mp4"
 	}
-	userID := "anonymous"
-	if user, ok := UserFromContext(ctx); ok && user.ID != "" {
-		userID = user.ID
-	}
+	userID := user.ID
 	nowTime := time.Now()
 	objectKey := strings.Trim(strings.Trim(provider.PathPrefix, "/")+"/"+userID+"/"+nowTime.Format("2006/01/02")+"/"+objectID+ext, "/")
 	if provider.Type == model.StorageProviderTypeLocal {
@@ -349,7 +362,7 @@ func DeleteStorageObject(ctx context.Context, id string, providerInput *StorageO
 		}
 		return err
 	}
-	if user, ok := UserFromContext(ctx); ok && object.CreatedBy != "" && object.CreatedBy != user.ID {
+	if !canAccessStorageObject(ctx, object) {
 		return errors.New("无权删除该对象")
 	}
 	if object.ProviderID == model.StorageProviderIDLocal {
@@ -529,10 +542,13 @@ func RefreshStorageCapacityScheduler() {
 }
 
 // DownloadStorageObject 下载存储对象内容。
-func DownloadStorageObject(id string, rangeHeader string) (DownloadedStorageObject, error) {
+func DownloadStorageObject(ctx context.Context, id string, rangeHeader string) (DownloadedStorageObject, error) {
 	object, err := repository.GetStorageObject(id)
 	if err != nil {
 		return DownloadedStorageObject{}, err
+	}
+	if !canAccessStorageObject(ctx, object) {
+		return DownloadedStorageObject{}, gorm.ErrRecordNotFound
 	}
 	if object.ProviderID == model.StorageProviderIDLocal {
 		return downloadLocalStorageObject(object)

@@ -18,6 +18,63 @@ type canvasProjectMetadata struct {
 }
 
 var ErrCanvasProjectConflict = repository.ErrCanvasProjectConflict
+var ErrCanvasProjectNotFound = repository.ErrCanvasProjectNotFound
+
+func nextCanvasProjectVersion(previous string) string {
+	now := time.Now().UTC()
+	// 同一时钟刻度内的连续写入和系统时间回拨都要产生新版本。
+	if last, err := time.Parse(time.RFC3339Nano, previous); err == nil && !now.After(last) {
+		now = last.UTC().Add(time.Nanosecond)
+	}
+	return now.Format(time.RFC3339Nano)
+}
+
+func LoadCanvasProject(userID, projectID string) (json.RawMessage, error) {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(projectID) == "" {
+		return nil, ErrCanvasProjectNotFound
+	}
+	project, err := repository.GetUserCanvasProject(userID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(project.ProjectData), nil
+}
+
+// MutateCanvasProject 在事务内执行回调。后台回写传空版本，基于加锁后的最新快照修改。
+func MutateCanvasProject(
+	userID, projectID, expectedUpdatedAt string,
+	mutate func(map[string]any) error,
+) (json.RawMessage, error) {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(projectID) == "" {
+		return nil, ErrCanvasProjectNotFound
+	}
+	project, err := repository.MutateUserCanvasProject(userID, projectID, expectedUpdatedAt, func(project *model.CanvasProject) error {
+		var data map[string]any
+		decoder := json.NewDecoder(strings.NewReader(project.ProjectData))
+		decoder.UseNumber() // 保留其他节点中超过浮点精度的整数种子。
+		if err := decoder.Decode(&data); err != nil || data == nil {
+			return errors.New("画布项目数据无效")
+		}
+		if err := mutate(data); err != nil {
+			return err
+		}
+		project.UpdatedAt = nextCanvasProjectVersion(project.UpdatedAt)
+		data["id"] = project.ID
+		data["createdAt"] = project.CreatedAt
+		data["updatedAt"] = project.UpdatedAt
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		project.ProjectData = string(encoded)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	PublishCanvasChange(project.UserID, project.ID, project.UpdatedAt)
+	return json.RawMessage(project.ProjectData), nil
+}
 
 func canvasProjectFromRaw(
 	userID string,
@@ -94,7 +151,8 @@ func SaveCurrentUserCanvasProject(
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, err
 	}
-	project.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	project.UpdatedAt = nextCanvasProjectVersion(expectedUpdatedAt)
+	data["id"], _ = json.Marshal(project.ID)
 	data["updatedAt"], _ = json.Marshal(project.UpdatedAt)
 	if expectedUpdatedAt == "" {
 		project.CreatedAt = project.UpdatedAt
@@ -112,6 +170,7 @@ func SaveCurrentUserCanvasProject(
 	if saved.DeletedAt != "" {
 		return nil, errors.New("画布项目已删除")
 	}
+	PublishCanvasChange(saved.UserID, saved.ID, saved.UpdatedAt)
 	return json.RawMessage(saved.ProjectData), nil
 }
 
@@ -124,14 +183,16 @@ func DeleteCurrentUserCanvasProjects(
 		return errors.New("请先登录")
 	}
 
-	for _, projectID := range projectIDs {
-		if strings.TrimSpace(projectID) != "" {
-			return repository.SoftDeleteUserCanvasProjects(
-				user.ID,
-				projectIDs,
-				time.Now().UTC().Format(time.RFC3339Nano),
-			)
-		}
+	deletedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	ids, err := repository.SoftDeleteUserCanvasProjects(user.ID, projectIDs, deletedAt)
+	if err != nil {
+		return err
 	}
-	return errors.New("画布项目参数无效")
+	if len(ids) == 0 {
+		return errors.New("画布项目参数无效")
+	}
+	for _, id := range ids {
+		PublishCanvasChange(user.ID, id, deletedAt)
+	}
+	return nil
 }

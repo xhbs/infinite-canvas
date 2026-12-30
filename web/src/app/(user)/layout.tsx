@@ -17,7 +17,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const user = useUserStore((state) => state.user);
     const token = useUserStore((state) => state.token);
     const isReady = useUserStore((state) => state.isReady);
-    const canvasReady = useCanvasStore((state) => state.hydrated && state.ownerToken === token);
+    const canvasReady = useCanvasStore((state) => state.hydrated && state.ownerToken === token && state.ownerId === user?.id);
     const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 
     useEffect(() => {
@@ -27,7 +27,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         if (!isReady) return;
-        if (!token || !user) {
+        if (!user) {
             useCanvasStore.getState().reset();
             return;
         }
@@ -40,13 +40,11 @@ export default function UserLayout({ children }: { children: ReactNode }) {
             event.returnValue = "";
         };
         refresh();
-        const timer = window.setInterval(refresh, 3000);
         window.addEventListener("focus", refresh);
         window.addEventListener("online", refresh);
         window.addEventListener("beforeunload", beforeUnload);
         document.addEventListener("visibilitychange", refresh);
         return () => {
-            clearInterval(timer);
             window.removeEventListener("focus", refresh);
             window.removeEventListener("online", refresh);
             window.removeEventListener("beforeunload", beforeUnload);
@@ -77,7 +75,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
             <AppTopNav />
             {user && pathname.startsWith("/canvas") ? <CanvasStorageStatus /> : null}
-            <div className="min-h-0 flex-1 overflow-hidden">{isProtectedPage && (!isReady || !user) ? null : pathname.startsWith("/canvas") && !canvasReady ? <div className="p-6 text-sm text-muted-foreground">正在从电脑读取画布…</div> : children}</div>
+            <div className="min-h-0 flex-1 overflow-hidden">{isProtectedPage && (!isReady || !user) ? null : pathname.startsWith("/canvas") && !canvasReady ? <div className="p-6 text-sm text-muted-foreground">正在读取画布…</div> : children}</div>
         </div>
     );
 }

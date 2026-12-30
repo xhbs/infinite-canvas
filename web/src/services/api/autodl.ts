@@ -1,4 +1,5 @@
 import { apiPost } from "@/services/api/request";
+import { accountToken } from "./model-request";
 
 export type AutoDLInputRule = {
     type: string;
@@ -16,9 +17,9 @@ export type AutoDLWorkflow = {
 };
 
 export function fetchAutoDLWorkflows(baseUrl: string) {
-    return apiPost<AutoDLWorkflow[]>("/api/ai/autodl/workflows", { baseUrl });
+    return apiPost<AutoDLWorkflow[]>("/api/ai/autodl/workflows", { baseUrl }, accountToken());
 }
 
 export function fetchAutoDLWorkflow(baseUrl: string, workflowId: string) {
-    return apiPost<AutoDLWorkflow>("/api/ai/autodl/workflows", { baseUrl, workflowId });
+    return apiPost<AutoDLWorkflow>("/api/ai/autodl/workflows", { baseUrl, workflowId }, accountToken());
 }

@@ -102,11 +102,11 @@ func TestLocalStorageHTTP(t *testing.T) {
 				method = http.MethodGet
 			}
 			request := httptest.NewRequest(method, uploaded.Data.URL, nil)
+			request = request.WithContext(service.WithUser(request.Context(), model.AuthUser{ID: "http-owner", Role: model.UserRoleUser}))
 			request.Header.Set("Range", test.byteRange)
 			request.Header.Set("If-Range", test.ifRange)
 			request.Header.Set("If-Modified-Since", test.ifModified)
 			response := httptest.NewRecorder()
-			// 公开内容读取不依赖登录上下文。
 			FileContent(response, request, uploaded.Data.ID)
 			if response.Header().Get("X-Content-Type-Options") != "nosniff" || response.Header().Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
 				t.Fatal("local files must not execute scripts in the application origin")
@@ -139,5 +139,17 @@ func TestLocalStorageHTTP(t *testing.T) {
 				t.Fatalf("range headers=%v", response.Header())
 			}
 		})
+	}
+	unauthorized := httptest.NewRecorder()
+	FileContent(unauthorized, httptest.NewRequest(http.MethodGet, uploaded.Data.URL, nil), uploaded.Data.ID)
+	if unauthorized.Code != http.StatusNotFound {
+		t.Fatalf("anonymous content status=%d", unauthorized.Code)
+	}
+	foreignRequest := httptest.NewRequest(http.MethodGet, uploaded.Data.URL, nil)
+	foreignRequest = foreignRequest.WithContext(service.WithUser(foreignRequest.Context(), model.AuthUser{ID: "other-user", Role: model.UserRoleUser}))
+	foreign := httptest.NewRecorder()
+	FileContent(foreign, foreignRequest, uploaded.Data.ID)
+	if foreign.Code != http.StatusNotFound {
+		t.Fatalf("foreign content status=%d", foreign.Code)
 	}
 }

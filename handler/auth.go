@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/tigerowo/infinite-canvas/config"
 	"github.com/tigerowo/infinite-canvas/model"
 	"github.com/tigerowo/infinite-canvas/service"
 )
@@ -42,6 +43,7 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
+	setAuthCookie(w, r, session.Token)
 	OK(w, session)
 }
 
@@ -53,7 +55,13 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		FailError(w, err)
 		return
 	}
+	setAuthCookie(w, r, session.Token)
 	OK(w, session)
+}
+
+func Logout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: service.AuthCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteLaxMode})
+	OK(w, true)
 }
 
 func LinuxDoAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +79,8 @@ func LinuxDoCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, loginRedirect(r, redirect, "", err.Error()), http.StatusFound)
 		return
 	}
-	http.Redirect(w, r, loginRedirect(r, redirect, session.Token, ""), http.StatusFound)
+	setAuthCookie(w, r, session.Token)
+	http.Redirect(w, r, loginRedirect(r, redirect, "", ""), http.StatusFound)
 }
 
 func AdminLogin(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +95,16 @@ func AdminLogin(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "需要管理员权限")
 		return
 	}
+	setAuthCookie(w, r, session.Token)
 	OK(w, session)
+}
+
+func setAuthCookie(w http.ResponseWriter, r *http.Request, token string) {
+	maxAge := config.Cfg.JWTExpireHours
+	if maxAge <= 0 {
+		maxAge = 168
+	}
+	http.SetCookie(w, &http.Cookie{Name: service.AuthCookieName, Value: token, Path: "/", MaxAge: maxAge * 3600, HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteLaxMode})
 }
 
 func CurrentUser(w http.ResponseWriter, r *http.Request) {

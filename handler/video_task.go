@@ -69,6 +69,12 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "未登录或权限不足")
 		return
 	}
+	if clientTaskID := readClientVideoTaskID(r); clientTaskID != "" {
+		if existing, found, existingErr := service.GetUserVideoTask(user.ID, clientTaskID); existingErr == nil && found {
+			OK(w, service.VideoTaskResponse(existing))
+			return
+		}
+	}
 	taskContext := context.Background()
 	if id := readClientVideoTaskID(r); id != "" {
 		var cleanup func()
@@ -204,30 +210,35 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task, err := service.CreateVideoTask(service.VideoTaskCreateInput{
-		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
-		Model:           modelName,
-		ChannelID:       channel.ID,
-		UserChannelID:   userChannelID,
-		ChannelName:     channel.Name,
-		Source:          readVideoTaskSource(r),
-		SourceID:        readVideoTaskSourceID(r),
-		ClientTaskID:    readClientVideoTaskID(r),
-		UpstreamTaskID:  parsed.UpstreamTaskID,
-		UpstreamVideoID: parsed.UpstreamVideoID,
-		Status:          parsed.Status,
-		Progress:        parsed.Progress,
-		Seconds:         parsed.Seconds,
-		Size:            parsed.Size,
-		VideoURL:        parsed.VideoURL,
-		Error:           parsed.Error,
-		ErrorDetail:     parsed.ErrorDetail,
-		RequestBody:     logContext.RequestBody,
-		ResponseBody:    string(transformed),
-		Credits:         credits,
+		UserID:           user.ID,
+		UserDisplayName:  firstNonEmpty(user.DisplayName, user.Username),
+		Model:            modelName,
+		ChannelID:        channel.ID,
+		UserChannelID:    userChannelID,
+		ChannelName:      channel.Name,
+		Source:           readVideoTaskSource(r),
+		SourceID:         readVideoTaskSourceID(r),
+		ProjectID:        strings.TrimSpace(r.Header.Get("X-Canvas-Project-Id")),
+		ClientTaskID:     readClientVideoTaskID(r),
+		UpstreamTaskID:   parsed.UpstreamTaskID,
+		UpstreamVideoID:  parsed.UpstreamVideoID,
+		Status:           parsed.Status,
+		Progress:         parsed.Progress,
+		Seconds:          parsed.Seconds,
+		Size:             parsed.Size,
+		VideoURL:         parsed.VideoURL,
+		UpstreamVideoURL: parsed.VideoURL,
+		Error:            parsed.Error,
+		ErrorDetail:      parsed.ErrorDetail,
+		RequestBody:      logContext.RequestBody,
+		ResponseBody:     string(transformed),
+		Credits:          credits,
 	})
 	if err != nil {
 		log.Printf("save video task failed: model=%s err=%v", modelName, err)
+		if credits > 0 {
+			refundVideoCredits(user.ID, modelName, credits, upstreamPath)
+		}
 		Fail(w, "AI 接口请求失败")
 		return
 	}
@@ -248,7 +259,7 @@ func readVideoTaskSource(r *http.Request) string {
 }
 
 func readVideoTaskSourceID(r *http.Request) string {
-	return strings.TrimSpace(r.Header.Get("X-Video-Task-Source-ID"))
+	return firstNonEmpty(r.Header.Get("X-Canvas-Node-Id"), r.Header.Get("X-Video-Task-Source-ID"))
 }
 
 func isClientVideoTaskID(id string) bool {
@@ -268,26 +279,6 @@ func serveAIVideoTask(w http.ResponseWriter, r *http.Request, id string) bool {
 	}
 	if !found {
 		return false
-	}
-	if r.URL.Query().Get("refresh") == "true" || r.URL.Query().Get("refresh") == "1" {
-		update, err := pollVideoTaskFromUpstream(r.Context(), task)
-		if err != nil {
-			log.Printf("refresh video task from upstream failed: id=%s user=%s err=%v", id, user.ID, err)
-			Fail(w, "查询上游视频任务失败")
-			return true
-		}
-		if err := service.UpdateVideoTaskFromPoll(task, update); err != nil {
-			log.Printf("save refreshed video task failed: id=%s user=%s err=%v", id, user.ID, err)
-			Fail(w, "更新视频任务失败")
-			return true
-		}
-		var refreshed bool
-		task, refreshed, err = service.GetUserVideoTask(user.ID, id)
-		if err != nil || !refreshed {
-			log.Printf("read refreshed video task failed: id=%s user=%s err=%v", id, user.ID, err)
-			Fail(w, "读取视频任务失败")
-			return true
-		}
 	}
 	OK(w, service.VideoTaskResponse(task))
 	return true

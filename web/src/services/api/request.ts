@@ -29,23 +29,28 @@ export function serializeApiParams(params?: ApiParams) {
     return queryParams;
 }
 
+export function authHeaders(token?: string): Record<string, string> {
+    return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 export async function apiGet<T>(url: string, params?: ApiParams, token?: string) {
     return apiRequest<T>({
         url,
         method: "GET",
         params: params || undefined,
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        headers: authHeaders(token),
     });
 }
 
-export async function apiPost<T>(url: string, body?: unknown, token?: string) {
+export async function apiPost<T>(url: string, body?: unknown, token?: string, extraHeaders?: Record<string, string>) {
     return apiRequest<T>({
         url,
         method: "POST",
         data: body ?? {},
         headers: {
             "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(extraHeaders || {}),
+            ...authHeaders(token),
         },
     });
 }
@@ -54,7 +59,7 @@ export async function apiDelete<T>(url: string, token?: string) {
     return apiRequest<T>({
         url,
         method: "DELETE",
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        headers: authHeaders(token),
     });
 }
 

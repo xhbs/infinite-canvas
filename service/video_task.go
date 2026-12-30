@@ -39,6 +39,7 @@ type VideoTaskCreateInput struct {
 	WorkflowRef                  string
 	Source                       string
 	SourceID                     string
+	ProjectID                    string
 	ClientTaskID                 string
 	UpstreamTaskID               string
 	UpstreamVideoID              string
@@ -47,6 +48,7 @@ type VideoTaskCreateInput struct {
 	Seconds                      string
 	Size                         string
 	VideoURL                     string
+	UpstreamVideoURL             string
 	Error                        string
 	ErrorDetail                  string
 	RequestBody                  string
@@ -88,6 +90,7 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 		WorkflowRef:                  input.WorkflowRef,
 		Source:                       normalizeVideoTaskSource(input.Source),
 		SourceID:                     strings.TrimSpace(input.SourceID),
+		ProjectID:                    strings.TrimSpace(input.ProjectID),
 		UpstreamTaskID:               strings.TrimSpace(input.UpstreamTaskID),
 		UpstreamVideoID:              strings.TrimSpace(input.UpstreamVideoID),
 		Status:                       status,
@@ -95,6 +98,7 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 		Seconds:                      strings.TrimSpace(input.Seconds),
 		Size:                         strings.TrimSpace(input.Size),
 		VideoURL:                     strings.TrimSpace(input.VideoURL),
+		UpstreamVideoURL:             firstVideoTaskValue(input.UpstreamVideoURL, input.VideoURL),
 		Error:                        strings.TrimSpace(input.Error),
 		ErrorDetail:                  strings.TrimSpace(input.ErrorDetail),
 		RequestBody:                  input.RequestBody,
@@ -116,6 +120,16 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 		task.Status = "failed"
 		task.CompletedAt = videoTaskTime(time.Now())
 	}
+	if task.Status == "completed" && task.VideoURL != "" && task.StorageKey == "" {
+		archived, archiveErr := archiveVideoTaskMedia(task)
+		if archiveErr != nil {
+			return model.VideoTask{}, archiveErr
+		}
+		task.VideoURL = archived.URL
+		task.StorageKey = archived.StorageKey
+		task.MimeType = archived.MimeType
+		task.Bytes = archived.Bytes
+	}
 	var saved model.VideoTask
 	var err error
 	if input.WorkflowRef != "" {
@@ -126,6 +140,7 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 	}
 	if err == nil && (task.EmailNotificationStatus == "pending" || input.WorkflowRef == "" && !IsCompletedVideoTaskStatus(saved.Status) && !IsFailedVideoTaskStatus(saved.Status)) {
 		WakeVideoTaskPoller()
+		_ = ArchiveVideoTask(saved)
 	}
 	return saved, err
 }
@@ -178,6 +193,12 @@ func VideoTaskResponse(task model.VideoTask) map[string]any {
 		result["url"] = task.VideoURL
 		result["video_url"] = task.VideoURL
 		result["data"] = []map[string]any{{"url": task.VideoURL}}
+		result["storageKey"] = task.StorageKey
+		result["mimeType"] = task.MimeType
+		result["bytes"] = task.Bytes
+	}
+	if task.UpstreamVideoURL != "" {
+		result["upstreamVideoUrl"] = task.UpstreamVideoURL
 	}
 	if task.WorkflowRef != "" {
 		result["workflowRef"] = task.WorkflowRef
@@ -379,6 +400,9 @@ func UpdateVideoTaskFromPoll(task model.VideoTask, update VideoTaskPollUpdate) e
 	}
 	if strings.TrimSpace(update.VideoURL) != "" {
 		task.VideoURL = strings.TrimSpace(update.VideoURL)
+		if strings.TrimSpace(task.UpstreamVideoURL) == "" {
+			task.UpstreamVideoURL = task.VideoURL
+		}
 	}
 	if strings.TrimSpace(update.Error) != "" {
 		task.Error = strings.TrimSpace(update.Error)
@@ -407,11 +431,29 @@ func UpdateVideoTaskFromPoll(task model.VideoTask, update VideoTaskPollUpdate) e
 	} else if task.Status == "queued" || task.Status == "processing" {
 		task.CompletedAt = ""
 	}
+	if task.VideoURL != "" && task.StorageKey == "" {
+		archived, err := archiveVideoTaskMedia(task)
+		if err != nil {
+			return err
+		}
+		task.VideoURL = archived.URL
+		task.StorageKey = archived.StorageKey
+		task.MimeType = archived.MimeType
+		task.Bytes = archived.Bytes
+	}
 	if task.Status == "failed" {
 		extra, _ := json.Marshal(map[string]string{"model": task.Model, "path": "/videos"})
-		return repository.SaveFailedTranslatedVideoTask(task, model.CreditLog{ID: newID("credit"), UserID: task.UserID, Type: model.CreditLogTypeAIRefund, Amount: task.Credits, Remark: "模型调用失败返还 " + task.Model, Extra: string(extra), CreatedAt: current})
+		err := repository.SaveFailedTranslatedVideoTask(task, model.CreditLog{ID: newID("credit"), UserID: task.UserID, Type: model.CreditLogTypeAIRefund, Amount: task.Credits, Remark: "模型调用失败返还 " + task.Model, Extra: string(extra), CreatedAt: current})
+		if err == nil {
+			_ = ArchiveVideoTask(task)
+		}
+		return err
 	}
-	return repository.UpdateVideoTask(task)
+	if err := repository.UpdateVideoTask(task); err != nil {
+		return err
+	}
+	_ = ArchiveVideoTask(task)
+	return nil
 }
 
 func NormalizeVideoTaskStatus(status string) string {

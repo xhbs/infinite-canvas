@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,11 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"github.com/tigerowo/infinite-canvas/config"
 	"github.com/tigerowo/infinite-canvas/model"
 	"github.com/tigerowo/infinite-canvas/repository"
-	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -35,6 +36,19 @@ type TokenClaims struct {
 
 type userExtra struct {
 	LinuxDo any `json:"linuxDo,omitempty"`
+}
+
+const AuthCookieName = "infinite_canvas_session"
+
+func AuthTokenFromRequest(r *http.Request) string {
+	if token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); token != "" {
+		return token
+	}
+	cookie, err := r.Cookie(AuthCookieName)
+	if err != nil {
+		return ""
+	}
+	return cookie.Value
 }
 
 func EnsureDefaultAdmin() error {
@@ -228,6 +242,19 @@ func CurrentAuthUser(tokenText string) (model.AuthUser, bool) {
 		return model.AuthUser{}, false
 	}
 	if user.Status == model.UserStatusBan {
+		return model.AuthUser{}, false
+	}
+	return model.PublicUser(user), true
+}
+
+func CanvasAPIOperator(tokenText string) (model.AuthUser, bool) {
+	expected := config.Cfg.CanvasAPIToken
+	if len(expected) == 0 || len(tokenText) != len(expected) || subtle.ConstantTimeCompare([]byte(tokenText), []byte(expected)) != 1 {
+		return model.AuthUser{}, false
+	}
+
+	user, ok, err := repository.GetUserByUsername(config.Cfg.AdminUsername)
+	if err != nil || !ok || user.Role != model.UserRoleAdmin || user.Status == model.UserStatusBan {
 		return model.AuthUser{}, false
 	}
 	return model.PublicUser(user), true

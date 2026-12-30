@@ -60,7 +60,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
 	useLayoutEffect(() => {
 		const previous = accountSessionRef.current;
 		const userId = user?.id || "";
-		if ((previous.token && !token) || (previous.userId && userId && previous.userId !== userId)) {
+		if ((previous.token && !token) || (previous.userId && previous.userId !== userId)) {
 			useConfigStore.setState({ config: defaultConfig });
 		} else {
 			updateConfig("workflowSyncTouched", false);
@@ -69,7 +69,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
 	}, [token, updateConfig, user?.id]);
 
 	useEffect(() => {
-        if (isTokenDanceCallback || !token || !user?.id) return;
+        if (isTokenDanceCallback || !user?.id) return;
         const accountToken = token;
         const accountId = user.id;
         const translationRevision = useChannelTranslationStore.getState().revisions[accountId] || 0;

@@ -528,7 +528,7 @@ export default function AdminSettingsPage() {
                                     </Col>
                                     <Col span={24}>
                                         <Typography.Title level={5}>模型／工作流算力点</Typography.Title>
-                                        <Table
+                                        <Table<{ key: string; model: string; label: string; kind: string; credits: number; resolution?: string }>
                                             rowKey="key"
                                             pagination={false}
                                             size="small"

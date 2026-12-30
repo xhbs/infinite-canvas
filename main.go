@@ -21,7 +21,7 @@ func main() {
 	}
 	service.StartPromptSyncScheduler()
 	service.StartCanvasProjectCleanupScheduler()
-	handler.StartVideoTaskPoller()
+	handler.StartCanvasTaskWorkers()
 	service.WakeComfyBridgePoller()
 	log.Fatal(router.New().Run(":" + config.Cfg.Port))
 }

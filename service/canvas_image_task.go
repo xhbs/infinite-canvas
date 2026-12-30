@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"strings"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ type CanvasImageTaskCreateInput struct {
 	Source          string
 	SourceID        string
 	NodeID          string
+	ProjectID       string
 	ClientTaskID    string
 	Model           string
 	ChannelID       string
@@ -28,6 +30,7 @@ type CanvasImageTaskCreateInput struct {
 	Endpoint        string
 	ContentType     string
 	RequestBody     string
+	RequestPayload  []byte
 }
 
 func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageTask, error) {
@@ -39,6 +42,7 @@ func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageT
 		Source:          normalizeCanvasImageTaskSource(input.Source),
 		SourceID:        strings.TrimSpace(input.SourceID),
 		NodeID:          strings.TrimSpace(input.NodeID),
+		ProjectID:       strings.TrimSpace(input.ProjectID),
 		Model:           strings.TrimSpace(input.Model),
 		ChannelID:       strings.TrimSpace(input.ChannelID),
 		UserChannelID:   strings.TrimSpace(input.UserChannelID),
@@ -52,6 +56,7 @@ func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageT
 		Endpoint:        strings.TrimSpace(input.Endpoint),
 		ContentType:     strings.TrimSpace(input.ContentType),
 		RequestBody:     input.RequestBody,
+		RequestPayload:  base64.StdEncoding.EncodeToString(input.RequestPayload),
 		CreatedAt:       current,
 		UpdatedAt:       current,
 	}
@@ -64,6 +69,7 @@ func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageT
 	}
 	if err == nil {
 		WakeVideoTaskPoller()
+		_ = ArchiveCanvasImageTask(task)
 	}
 	return saved, err
 }

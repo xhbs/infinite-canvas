@@ -1,6 +1,7 @@
 services:
   app:
-    image: infinite-canvas:local
+    image: infinite-canvas-server:local
+    container_name: infinite-canvas-server-local
     build:
       context: .
       dockerfile: Dockerfile

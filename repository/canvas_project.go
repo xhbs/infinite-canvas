@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/tigerowo/infinite-canvas/model"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -22,7 +23,59 @@ func ListUserCanvasProjects(userID string) ([]model.CanvasProject, error) {
 	return projects, err
 }
 
-var ErrCanvasProjectConflict = errors.New("画布已在其他页面修改或删除，请读取最新版本")
+var ErrCanvasProjectConflict = errors.New("画布已更新或删除，请读取最新版本")
+var ErrCanvasProjectNotFound = errors.New("画布项目不存在或已删除")
+
+func activeCanvasProject(db *gorm.DB, userID, projectID string) *gorm.DB {
+	return db.Where("user_id = ? AND id = ? AND deleted_at = ''", strings.TrimSpace(userID), strings.TrimSpace(projectID))
+}
+
+func GetUserCanvasProject(userID, projectID string) (model.CanvasProject, error) {
+	db, err := DB()
+	if err != nil {
+		return model.CanvasProject{}, err
+	}
+	return readCanvasProject(db, userID, projectID)
+}
+
+func readCanvasProject(db *gorm.DB, userID, projectID string) (model.CanvasProject, error) {
+	var project model.CanvasProject
+	result := activeCanvasProject(db, userID, projectID).Find(&project)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return project, ErrCanvasProjectNotFound
+	}
+	return project, result.Error
+}
+
+func MutateUserCanvasProject(
+	userID, projectID, expectedUpdatedAt string,
+	mutate func(*model.CanvasProject) error,
+) (model.CanvasProject, error) {
+	var project model.CanvasProject
+	db, err := DB()
+	if err != nil {
+		return project, err
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		// SQLite 由连接配置的 BEGIN IMMEDIATE 保护，MySQL 和 PostgreSQL 锁定项目行。
+		current, err := readCanvasProject(tx.Clauses(clause.Locking{Strength: "UPDATE"}), userID, projectID)
+		if expectedUpdatedAt != "" && errors.Is(err, ErrCanvasProjectNotFound) {
+			return ErrCanvasProjectConflict
+		}
+		if err != nil {
+			return err
+		}
+		if expectedUpdatedAt != "" && expectedUpdatedAt != current.UpdatedAt {
+			return ErrCanvasProjectConflict
+		}
+		project = current
+		if err := mutate(&project); err != nil {
+			return err
+		}
+		return updateCanvasProject(tx, project, current.UpdatedAt)
+	})
+	return project, err
+}
 
 func SaveUserCanvasProject(project model.CanvasProject, expectedUpdatedAt string) (model.CanvasProject, error) {
 	db, err := DB()
@@ -44,39 +97,38 @@ func SaveUserCanvasProject(project model.CanvasProject, expectedUpdatedAt string
 		return project, nil
 	}
 
-	result := db.Model(&model.CanvasProject{}).
-		Where(
-			"user_id = ? AND id = ? AND deleted_at = '' AND updated_at = ?",
-			project.UserID,
-			project.ID,
-			expectedUpdatedAt,
-		).
+	return project, updateCanvasProject(db, project, expectedUpdatedAt)
+}
+
+func updateCanvasProject(db *gorm.DB, project model.CanvasProject, expectedUpdatedAt string) error {
+	result := activeCanvasProject(db.Model(&model.CanvasProject{}), project.UserID, project.ID).
+		Where("updated_at = ?", expectedUpdatedAt).
 		Updates(map[string]any{
 			"project_data": project.ProjectData,
 			"updated_at":   project.UpdatedAt,
 		})
 	if result.Error != nil {
-		return project, result.Error
+		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return project, ErrCanvasProjectConflict
+		return ErrCanvasProjectConflict
 	}
-	return project, nil
+	return nil
 }
 
 func SoftDeleteUserCanvasProjects(
 	userID string,
 	ids []string,
 	deletedAt string,
-) error {
+) ([]string, error) {
 	ids = uniqueTrimmedValues(ids...)
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	db, err := DB()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	records := make([]model.CanvasProject, 0, len(ids))
@@ -90,7 +142,7 @@ func SoftDeleteUserCanvasProjects(
 		})
 	}
 
-	return db.Clauses(clause.OnConflict{
+	return ids, db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "user_id"},
 			{Name: "id"},

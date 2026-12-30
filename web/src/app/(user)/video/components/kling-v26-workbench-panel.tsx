@@ -3,6 +3,8 @@ import { App, Button, Input, Switch, Tag } from "antd";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { ModelPicker } from "@/components/model-picker";
+import { StyleSelector } from "@/components/styles/style-selector";
+import type { GenerationStyle } from "@/services/api/styles";
 import { boolConfig } from "@/lib/seedance-video";
 import type { AiConfig, VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
@@ -85,6 +87,8 @@ export function KlingV26WorkbenchPanel({
     openConfigDialog,
     onLayoutChange,
     onPromptChange,
+    selectedStyleId,
+    onStyleChange,
     onNegativePromptChange,
     onOpenPromptLibrary,
     onOpenAssetPicker,
@@ -121,6 +125,8 @@ export function KlingV26WorkbenchPanel({
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
     onLayoutChange: (layout: WorkbenchLayout) => void;
     onPromptChange: (value: string) => void;
+    selectedStyleId: string;
+    onStyleChange: (style?: GenerationStyle) => void;
     onNegativePromptChange: (value: string) => void;
     onOpenPromptLibrary: () => void;
     onOpenAssetPicker: (target?: AssetPickerTarget) => void;
@@ -261,6 +267,7 @@ export function KlingV26WorkbenchPanel({
                             <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onOpenAssetPicker()}>{TEXT.assets}</Button>
                         </div>
                         <Input.TextArea value={prompt} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder={TEXT.promptPlaceholder} />
+                        <StyleSelector type="video" value={selectedStyleId} onChange={onStyleChange} />
                     </div>
                 </KlingSection>
                 {!isKIEKlingV3 ? <KlingSection title={TEXT.negativePrompt}>

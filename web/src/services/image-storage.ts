@@ -1,5 +1,7 @@
 "use client";
 
+import { authHeaders } from "@/services/api/request";
+
 import localforage from "localforage";
 
 import { nanoid } from "nanoid";
@@ -429,7 +431,7 @@ export async function uploadRemoteImageToServer(url: string, filename: string): 
         const directUpload = await uploadWebDAVImageDirect(blob, filename || `image-${nanoid()}.${imageExtension(blob.type)}`, userProvider);
         if (directUpload) return directUpload;
     }
-    if (!token) {
+    if (!token && !useUserStore.getState().user) {
         if (!userProvider) throw new Error("服务端存储需要先登录");
         const uploaded = await uploadAnonymousStorageFile<UploadedImage>(blob, filename || "image-" + nanoid() + "." + imageExtension(blob.type), toProviderPayload(userProvider));
         return cacheAnonymousImage(uploaded, blob);
@@ -437,7 +439,7 @@ export async function uploadRemoteImageToServer(url: string, filename: string): 
     const formData = new FormData();
     formData.append("file", blob, filename || "image-" + nanoid() + "." + imageExtension(blob.type));
     if (userProvider) formData.append("provider", JSON.stringify(toProviderPayload(userProvider)));
-    const uploadResponse = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: "Bearer " + token }, body: formData });
+    const uploadResponse = await fetch("/api/v1/files", { method: "POST", headers: authHeaders(token), body: formData });
     const payload = (await uploadResponse.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
     if (!uploadResponse.ok || payload?.code !== 0 || !payload.data) throw new Error(payload?.msg || "服务端图片上传失败");
     const meta = await readImageMeta(payload.data.url);
@@ -522,7 +524,7 @@ async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Pro
         const directUpload = await uploadWebDAVImageDirect(blob, `image-${nanoid()}.${imageExtension(blob.type)}`, userProvider);
         if (directUpload) return directUpload;
     }
-    if (!token) {
+    if (!token && !useUserStore.getState().user) {
         if (!userProvider) {
             if (canUseGlobalProvider) throw new Error("服务端存储需要先登录");
             return null;
@@ -537,7 +539,7 @@ async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Pro
     const formData = new FormData();
     formData.append("file", blob, `image-${nanoid()}.${imageExtension(blob.type)}`);
     if (userProvider) formData.append("provider", JSON.stringify(toProviderPayload(userProvider)));
-    const response = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: formData });
+    const response = await fetch("/api/v1/files", { method: "POST", headers: authHeaders(token), body: formData });
     const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
     if (!response.ok || payload?.code !== 0 || !payload.data) {
         if (!canUseGlobalProvider) return null;
@@ -788,7 +790,7 @@ async function deleteServerImage(storageKey: string) {
             return;
         }
     }
-    if (!token) {
+    if (!token && !useUserStore.getState().user) {
         if (!provider) return;
         await deleteAnonymousStorageFile(id, toProviderPayload(provider));
         clearAutoSyncCache(storageKey);
@@ -800,7 +802,7 @@ async function deleteServerImage(storageKey: string) {
     }
     const response = await fetch(`/api/v1/files/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        headers: { "Content-Type": "application/json", ...authHeaders(token) },
         body: JSON.stringify(provider ? { provider: toProviderPayload(provider) } : {}),
     });
     const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string } | null;

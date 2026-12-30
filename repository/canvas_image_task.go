@@ -24,6 +24,7 @@ func UpdateCanvasImageTask(task model.CanvasImageTask) (model.CanvasImageTask, e
 		Where("user_id = ? AND id = ? AND status <> ?", task.UserID, task.ID, "cancelled").
 		Select(
 			"Status", "Progress", "ResponseBody", "Error", "ErrorDetail",
+			"RequestPayload",
 			"ImageURL", "ImageURLs", "StorageKey", "Width", "Height",
 			"MimeType", "Bytes", "UpdatedAt", "StartedAt", "CompletedAt",
 		).
@@ -93,10 +94,57 @@ func HasActiveCanvasImageTasks() (bool, error) {
 	}
 	var task model.CanvasImageTask
 	query := db.Model(&model.CanvasImageTask{}).Select("id").
+		Where("request_payload IS NOT NULL AND request_payload <> ''").
 		Where("status IN ?", []string{"queued", "processing", "running", "in_progress"}).
 		Limit(1).
 		Find(&task)
 	return query.RowsAffected > 0, query.Error
+}
+
+func ListDueCanvasImageTasks(limit int, staleBefore string) ([]model.CanvasImageTask, error) {
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	var tasks []model.CanvasImageTask
+	query := db.Where("request_payload IS NOT NULL AND request_payload <> ''").
+		Where("status = ?", "queued").
+		Order("created_at ASC").Limit(limit)
+	return tasks, query.Find(&tasks).Error
+}
+
+func ListStaleCanvasImageTasks(limit int, staleBefore string) ([]model.CanvasImageTask, error) {
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	var tasks []model.CanvasImageTask
+	err = db.Where("status = ? AND updated_at < ?", "processing", staleBefore).Order("updated_at ASC").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
+func ClaimCanvasImageTask(id, startedAt, staleBefore string) (bool, error) {
+	db, err := DB()
+	if err != nil {
+		return false, err
+	}
+	result := db.Model(&model.CanvasImageTask{}).
+		Where("id = ? AND request_payload IS NOT NULL AND request_payload <> '' AND status = ?", id, "queued").
+		Updates(map[string]any{"status": "processing", "progress": 10, "started_at": startedAt, "updated_at": startedAt})
+	return result.RowsAffected > 0, result.Error
+}
+
+func TouchCanvasImageTask(id, updatedAt string) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Model(&model.CanvasImageTask{}).
+		Where("id = ? AND status = ?", id, "processing").
+		Update("updated_at", updatedAt).Error
 }
 
 func DeleteFinishedCanvasImageTasksBefore(before string) error {

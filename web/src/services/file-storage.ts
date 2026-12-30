@@ -1,5 +1,7 @@
 "use client";
 
+import { authHeaders } from "@/services/api/request";
+
 import localforage from "localforage";
 import { nanoid } from "nanoid";
 
@@ -82,7 +84,7 @@ async function uploadMediaBlobToServer(blob: Blob, filename: string, metadataUrl
         const directUpload = await uploadWebDAVMediaDirect(blob, filename, userProvider);
         if (directUpload) return directUpload;
     }
-    if (!token) {
+    if (!token && !useUserStore.getState().user) {
         if (!userProvider) throw new Error("请先登录后再同步媒体");
         const uploaded = await uploadAnonymousStorageFile<UploadedFile>(blob, filename, toProviderPayload(userProvider));
         return cacheAnonymousMedia(uploaded, blob);
@@ -90,7 +92,7 @@ async function uploadMediaBlobToServer(blob: Blob, filename: string, metadataUrl
     const formData = new FormData();
     formData.append("file", blob, filename);
     if (userProvider) formData.append("provider", JSON.stringify(toProviderPayload(userProvider)));
-    const response = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: formData });
+    const response = await fetch("/api/v1/files", { method: "POST", headers: authHeaders(token), body: formData });
     const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedFile } | null;
     if (!response.ok || payload?.code !== 0 || !payload.data) throw new Error(payload?.msg || "媒体同步失败");
     const meta = metadataUrl || payload.data.mimeType?.startsWith("video/") ? await readVideoMeta(metadataUrl || payload.data.url) : {};
@@ -199,7 +201,7 @@ async function deleteServerMedia(storageKey: string) {
             return;
         }
     }
-    if (!token) {
+    if (!token && !useUserStore.getState().user) {
         if (!provider) return;
         await deleteAnonymousStorageFile(id, toProviderPayload(provider));
         clearAutoSyncCache(storageKey);
@@ -211,7 +213,7 @@ async function deleteServerMedia(storageKey: string) {
     }
     const response = await fetch(`/api/v1/files/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        headers: { "Content-Type": "application/json", ...authHeaders(token) },
         body: JSON.stringify(provider ? { provider: toProviderPayload(provider) } : {}),
     });
     const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string } | null;

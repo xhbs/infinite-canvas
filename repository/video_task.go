@@ -55,7 +55,7 @@ func UpdateVideoTask(task model.VideoTask) error {
 		Where("id = ? AND status <> ?", task.ID, "cancelled").
 		Select(
 			"UpstreamTaskID", "Status", "Progress", "Seconds", "Size",
-			"VideoURL", "Error", "ErrorDetail",
+			"VideoURL", "UpstreamVideoURL", "StorageKey", "MimeType", "Bytes", "Error", "ErrorDetail",
 			"ParameterTranslationSnapshot", "LastResponse",
 			"UpdatedAt", "LastPolledAt", "CompletedAt",
 		).

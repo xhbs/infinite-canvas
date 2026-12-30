@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/tigerowo/infinite-canvas/model"
@@ -82,6 +83,12 @@ func serveParameterTranslation(w http.ResponseWriter, r *http.Request, body []by
 }
 
 func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body []byte, channel model.ModelChannel, user model.AuthUser, credits float64, startedAt time.Time) bool {
+	if id := readClientVideoTaskID(r); id != "" {
+		if task, found, err := service.GetUserVideoTask(user.ID, id); err == nil && found {
+			OK(w, service.VideoTaskResponse(task))
+			return true
+		}
+	}
 	input, err := service.ReadParameterTranslationInput(body)
 	if input == nil && err == nil {
 		return false
@@ -142,8 +149,9 @@ func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body
 	task, err := service.CreateVideoTask(service.VideoTaskCreateInput{
 		UserID: user.ID, UserDisplayName: logContext.UserDisplayName, Model: request.Model, ChannelID: channel.ID, UserChannelID: userChannelID, ChannelName: channel.Name,
 		Source: readVideoTaskSource(r), SourceID: readVideoTaskSourceID(r), ClientTaskID: readClientVideoTaskID(r), Status: result.Status, Progress: result.Progress,
-		Seconds: seconds, Size: size,
-		VideoURL: videoURL, RequestBody: string(body), ResponseBody: result.ResponseBody, Credits: credits, ParameterTranslationSnapshot: translation.Snapshot(*input, result),
+		ProjectID: strings.TrimSpace(r.Header.Get("X-Canvas-Project-Id")),
+		Seconds:   seconds, Size: size,
+		VideoURL: videoURL, UpstreamVideoURL: videoURL, RequestBody: string(body), ResponseBody: result.ResponseBody, Credits: credits, ParameterTranslationSnapshot: translation.Snapshot(*input, result),
 	})
 	if err != nil {
 		if credits > 0 {

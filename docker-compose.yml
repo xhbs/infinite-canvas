@@ -1,15 +1,45 @@
 services:
   app:
-    image: ghcr.io/tigerowo/infinite-canvas:latest
+    image: ghcr.io/tigerowo/infinite-canvas-server:latest
     build:
       context: .
       dockerfile: Dockerfile
-    pull_policy: always
-    container_name: infinite-canvas
+    container_name: infinite-canvas-server
     env_file:
       - .env
     volumes:
       - ./data:/app/data
+    environment:
+      CANVAS_API_TOKEN: ${CANVAS_API_TOKEN:-}
     ports:
       - "3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  canvas-mcp:
+    image: ghcr.io/tigerowo/infinite-canvas-mcp:latest
+    build:
+      context: ./canvas-mcp
+      dockerfile: Dockerfile
+    container_name: infinite-canvas-server-mcp
+    profiles: ["mcp"]
+    environment:
+      CANVAS_API_URL: http://app:8080
+      CANVAS_WEB_URL: ${CANVAS_WEB_URL:-http://localhost:3000}
+      CANVAS_API_TOKEN: ${CANVAS_API_TOKEN:?Set CANVAS_API_TOKEN in .env before starting MCP}
+      CANVAS_MCP_TOKEN: ${CANVAS_MCP_TOKEN:-${CANVAS_API_TOKEN}}
+      CANVAS_IMPORT_ROOT: /imports
+      PORT: "3213"
+      HOST: 0.0.0.0
+    ports:
+      - "${CANVAS_MCP_BIND_ADDRESS:-127.0.0.1}:${CANVAS_MCP_HOST_PORT:-3213}:3213"
+    volumes:
+      - ./data/mcp-import:/imports:ro
+    depends_on:
+      app:
+        condition: service_healthy
     restart: unless-stopped

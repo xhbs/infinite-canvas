@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { nanoid } from "nanoid";
 import { deleteImagePreviews } from "@/services/image-storage";
-import { deleteCanvasProjects, listCanvasProjects, saveCanvasProject } from "@/services/api/canvas-tasks";
+import { deleteCanvasProjects, getCanvasProject, listCanvasProjects, saveCanvasProject } from "@/services/api/canvas-tasks";
 import { ApiError } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 import { deleteAgentSessions, saveAgentSessions } from "../agent/agent-session-storage";
@@ -41,12 +41,13 @@ export type CanvasSaveStatus = { state: "saving" | "saved" | "error" | "conflict
 type CanvasStore = {
     hydrated: boolean;
     ownerToken: string;
+    ownerId: string;
     loadError: string;
     projects: CanvasProject[];
     saveStatus: Record<string, CanvasSaveStatus>;
     loadProjects: (token: string) => Promise<void>;
     reset: () => void;
-    reloadProject: (id: string) => Promise<void>;
+    reloadProject: (id: string, background?: boolean) => Promise<void>;
     createProject: (title?: string, options?: { agentConfig?: CanvasAgentConfig; pendingAgentRequest?: CanvasPendingAgentRequest }) => string;
     importProject: (project: Partial<CanvasProject>) => string;
     openProject: (id: string) => CanvasProject | null;
@@ -67,12 +68,17 @@ let loading: Promise<void> | null = null;
 let generation = 0;
 let writeSequence = 0;
 
+function ownsCanvas(token: string) {
+    const session = useUserStore.getState();
+    const { ownerId, ownerToken } = useCanvasStore.getState();
+    return Boolean(token || session.user) && session.token === token && ownerToken === token && ownerId === (session.user?.id || "");
+}
 function active(token: string, epoch: number) {
-    return generation === epoch && useUserStore.getState().token === token && useCanvasStore.getState().ownerToken === token;
+    return generation === epoch && ownsCanvas(token);
 }
 function requireAccount() {
     const { token } = useUserStore.getState();
-    if (!token || useCanvasStore.getState().ownerToken !== token || !useCanvasStore.getState().hydrated) throw new Error("请先登录并加载画布");
+    if (!ownsCanvas(token) || !useCanvasStore.getState().hydrated) throw new Error("请先登录并加载画布");
     return token;
 }
 function setStatus(id: string, status: CanvasSaveStatus) {
@@ -103,7 +109,7 @@ function queueProjectSave(project: CanvasProject) {
         void flushProjectSave(project.id).catch(() => undefined);
     }, 400));
 }
-async function flushProjectSave(id: string): Promise<void> {
+export async function flushProjectSave(id: string): Promise<void> {
     clearTimeout(saveTimers.get(id));
     saveTimers.delete(id);
     const token = requireAccount();
@@ -162,7 +168,7 @@ export async function canvasProjectsForCleanup() {
 
 export const useCanvasStore = create<CanvasStore>()((set, get) => ({
     hydrated: false,
-    ownerToken: "",
+    ownerToken: "", ownerId: "",
     loadError: "",
     projects: [],
     saveStatus: {},
@@ -175,13 +181,15 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         deletingProjects.clear();
         versions.clear();
         loading = null;
-        set({ hydrated: false, ownerToken: "", loadError: "", projects: [], saveStatus: {} });
+        set({ hydrated: false, ownerToken: "", ownerId: "", loadError: "", projects: [], saveStatus: {} });
     },
     loadProjects: (token) => {
-        if (!token || useUserStore.getState().token !== token) return Promise.resolve();
-        if (get().ownerToken !== token) {
+        const session = useUserStore.getState();
+        const ownerId = session.user?.id || "";
+        if ((!token && !ownerId) || session.token !== token) return Promise.resolve();
+        if (get().ownerToken !== token || get().ownerId !== ownerId) {
             get().reset();
-            set({ ownerToken: token });
+            set({ ownerToken: token, ownerId });
         }
         if (loading) return loading;
         const epoch = generation;
@@ -219,13 +227,20 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         void request.finally(() => { if (loading === request) loading = null; }).catch(() => undefined);
         return request;
     },
-    reloadProject: async (id) => {
+    reloadProject: async (id, background = false) => {
+        const baseline = get().openProject(id);
         const token = requireAccount();
         const epoch = generation;
-        const remote = await listCanvasProjects(token);
+        let project: CanvasProject | null = null;
+        try {
+            project = await getCanvasProject(token, id);
+        } catch (error) {
+            if (!(error instanceof ApiError) || error.status !== 404) throw error;
+        }
         if (!active(token, epoch)) throw new Error("登录状态已变化");
-        if (savingProjects.has(id) || deletingProjects.has(id) || commitQueues.has(id)) throw new Error("画布正在保存，请稍后再试");
-        const project = remote.find((item) => item.id === id) || null;
+        if (background && (busy(id) || get().openProject(id) !== baseline)) throw new Error("画布同步期间发生了改动");
+        if (background && project && project.updatedAt === baseline?.updatedAt) return;
+        if (savingProjects.has(id) || commitQueues.has(id) || deletingProjects.has(id)) throw new Error("画布正在保存，请稍后再同步");
         cancelSave(id);
         writeSequence++;
         if (project) versions.set(id, project.updatedAt);

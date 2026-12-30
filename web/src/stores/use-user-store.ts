@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import { AUTH_TOKEN_KEY, fetchCurrentUser, login, register, type AuthPayload, type AuthUser } from "@/services/api/auth";
+import { AUTH_TOKEN_KEY, fetchCurrentUser, login, logout, register, type AuthPayload, type AuthUser } from "@/services/api/auth";
 
 type UserStore = {
     token: string;
@@ -28,13 +28,9 @@ export const useUserStore = create<UserStore>()(
             clearSession: () => set({ token: "", user: null, isReady: true }),
             hydrateUser: async () => {
                 const token = get().token;
-                if (!token) {
-                    set({ user: null, isReady: true });
-                    return;
-                }
                 set({ isLoading: true });
                 try {
-                    const user = await fetchCurrentUser(token);
+                    const user = await fetchCurrentUser(token || undefined);
                     if (user.role === "guest") {
                         set({ token: "", user: null, isReady: true, isLoading: false });
                         return;
@@ -76,3 +72,8 @@ export const useUserStore = create<UserStore>()(
         },
     ),
 );
+
+export function logoutUser() {
+    useUserStore.getState().clearSession();
+    void logout().catch(() => undefined);
+}

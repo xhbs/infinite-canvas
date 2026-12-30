@@ -73,14 +73,14 @@ func UploadUpyunReference(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	object, err := service.UploadUpyunReference(r.Context(), service.UpyunReferenceUploadInput{
-		Operator: r.FormValue("operator"),
-		Password: r.FormValue("password"),
-		Bucket: r.FormValue("bucket"),
+		Operator:  r.FormValue("operator"),
+		Password:  r.FormValue("password"),
+		Bucket:    r.FormValue("bucket"),
 		PublicURL: r.FormValue("publicBaseUrl"),
 		ObjectKey: r.FormValue("objectKey"),
-		MimeType: header.Header.Get("Content-Type"),
-		Size: header.Size,
-		Body: file,
+		MimeType:  header.Header.Get("Content-Type"),
+		Size:      header.Size,
+		Body:      file,
 	})
 	if err != nil {
 		FailError(w, err)
@@ -92,9 +92,9 @@ func UploadUpyunReference(w http.ResponseWriter, r *http.Request) {
 // DeleteUpyunReference removes one temporary reference file from Upyun.
 func DeleteUpyunReference(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Operator string `json:"operator"`
-		Password string `json:"password"`
-		Bucket string `json:"bucket"`
+		Operator  string `json:"operator"`
+		Password  string `json:"password"`
+		Bucket    string `json:"bucket"`
 		ObjectKey string `json:"objectKey"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -110,6 +110,7 @@ func DeleteUpyunReference(w http.ResponseWriter, r *http.Request) {
 
 // UploadFile 上传文件到对象存储。
 func UploadFile(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 201*1024*1024)
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		Fail(w, "请选择要上传的文件")
@@ -193,14 +194,18 @@ func DeleteDirectFileRecord(w http.ResponseWriter, r *http.Request, id string) {
 
 // FileContent 获取文件内容。
 func FileContent(w http.ResponseWriter, r *http.Request, id string) {
-	download, err := service.DownloadStorageObject(id, r.Header.Get("Range"))
+	download, err := service.DownloadStorageObject(r.Context(), id, r.Header.Get("Range"))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithStatus(w, http.StatusNotFound, "文件不存在")
+		return
+	}
 	if err != nil {
 		FailError(w, err)
 		return
 	}
 	defer download.Stream.Close()
 	w.Header().Set("Content-Type", download.Object.MimeType)
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", "private, no-store")
 	if download.LocalFile != nil {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
@@ -224,7 +229,7 @@ func FileContent(w http.ResponseWriter, r *http.Request, id string) {
 
 // FileInfo 获取文件元数据。
 func FileInfo(w http.ResponseWriter, r *http.Request, id string) {
-	object, err := service.StorageObjectInfo(id)
+	object, err := service.StorageObjectInfo(r.Context(), id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		FailWithStatus(w, http.StatusNotFound, "文件不存在")
 		return

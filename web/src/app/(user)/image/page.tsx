@@ -49,8 +49,8 @@ import {
 import { normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
-import { formatBytes, formatDuration, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
-import { ImageRequestError, batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, listCanvasImageTasks, requestEdit, requestGeneration, type CanvasImageTask } from "@/services/api/image";
+import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { ImageRequestError, batchCanvasImageTaskStatus, createCanvasImageTask, deleteCanvasImageTask, listCanvasImageTasks, type CanvasImageTask } from "@/services/api/image";
 import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, submitWorkflowTask } from "@/services/api/workflow-generation";
 import { parseWorkflowRef, type WorkflowRef } from "@/lib/workflow-channel";
 import { deleteImageGenerationLogs, fetchImageGenerationLogs, saveImageGenerationLogs } from "@/services/api/generation-logs";
@@ -169,10 +169,10 @@ export default function ImagePage() {
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [selectedStyleId, setSelectedStyleId] = useState("");
     const [styleSelectionReady, setStyleSelectionReady] = useState(false);
-    const styles = useStyleStore((state) => state.styles);
+    const generationStyles = useStyleStore((state) => state.styles);
     const stylesLoadedFor = useStyleStore((state) => state.loadedFor);
     const loadStyles = useStyleStore((state) => state.load);
-    const selectedStyle = stylesLoadedFor === token ? styles.find((style) => style.id === selectedStyleId && (style.appliesTo === "image" || style.appliesTo === "both")) : undefined;
+    const selectedStyle = stylesLoadedFor === token ? generationStyles.find((style) => style.id === selectedStyleId && (style.appliesTo === "image" || style.appliesTo === "both")) : undefined;
     useEffect(() => { if (token) void loadStyles().catch(() => undefined); }, [loadStyles, token]);
     useEffect(() => {
         if (!isUserReady) return;
@@ -205,7 +205,6 @@ export default function ImagePage() {
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const pendingLogCount = logs.filter((log) => log.status === "生成中" && log.task && !log.images.length).length;
-    const usesBackendImageTasks = (value: AiConfig) => value.channelMode === "remote" || (value.channelMode === "local" && Boolean(token));
     const imageTaskConfig = () => effectiveConfigRef.current;
 
     const restorePendingLogResults = (sourceLogs: GenerationLog[]) => {
@@ -215,6 +214,7 @@ export default function ImagePage() {
     };
 
     const pollPendingLogsOnce = (sourceLogs: GenerationLog[], context: WorkflowPollContext) => {
+        if (!context.token) return;
         const pendingLogs = sourceLogs.filter((log) => log.status === "生成中" && log.task && !log.images.length && !pollingLogIdsRef.current.has(log.id));
         if (!pendingLogs.length) return;
         void pollImageTaskLogsOnce(pendingLogs, context);
@@ -483,9 +483,9 @@ export default function ImagePage() {
         }
     };
 
-    const submitPersistentGenerationBatch = async (snapshot: RequestSnapshot) => {
-        const workflowToken = snapshot.workflowRef ? useUserStore.getState().token : "";
-        const active = () => !snapshot.workflowRef || useUserStore.getState().token === workflowToken;
+    const submitGenerationBatch = async (snapshot: RequestSnapshot) => {
+        const workflowToken = useUserStore.getState().token;
+        const active = () => useUserStore.getState().token === workflowToken;
         setPreviewLog(null);
         const taskCount = Math.max(1, Number(snapshot.displayConfig.count) || 1);
         const pendingLogs = Array.from({ length: taskCount }, (_, index) => {
@@ -523,7 +523,7 @@ export default function ImagePage() {
     };
 
     const createPersistentImageTask = async (pendingLog: GenerationLog, snapshot: RequestSnapshot, index: number, taskCount: number, workflowToken: string) => {
-        const active = () => !snapshot.workflowRef || useUserStore.getState().token === workflowToken;
+        const active = () => useUserStore.getState().token === workflowToken;
         try {
             let task: CanvasImageTask;
             if (snapshot.workflowRef) {
@@ -567,97 +567,6 @@ export default function ImagePage() {
             throw error;
         }
     };
-    const submitGenerationBatch = async (snapshot: RequestSnapshot) => {
-        if (snapshot.workflowRef) {
-            await submitPersistentGenerationBatch(snapshot);
-            return;
-        }
-        if (usesBackendImageTasks(snapshot.requestConfig)) {
-            await submitPersistentGenerationBatch(snapshot);
-            return;
-        }
-        setPreviewLog(null);
-        const taskCount = Math.max(1, Number(snapshot.displayConfig.count) || 1);
-        const taskIds = Array.from({ length: taskCount }, () => nanoid());
-        const pendingTasks = taskIds.map((id) => createPendingResult(id, snapshot));
-        setResults((value) => [...pendingTasks, ...value]);
-        setNow(Date.now());
-
-        const tasks = taskIds.map(async (id, index) => {
-            const taskStartedAt = performance.now();
-            try {
-                const image = await runGenerationTask(id, {
-                    ...snapshot,
-                    requestConfig: {
-                        ...snapshot.requestConfig,
-                        seedIndex: index,
-                        seedCount: taskCount,
-                    } as any,
-                });
-
-                if (!image) {
-                    throw new Error("接口没有返回图片");
-                }
-
-                const durableImage = {
-                    ...image,
-                    storageKey: image.storageKey || "",
-                };
-                
-                // 更新结果状态
-                setResults((value) => updateResult(value, id, { image: durableImage }));
-                
-                // 立即保存单张成功日志
-                await saveLog(
-                    buildLog({
-                        prompt: snapshot.text,
-                        style: snapshot.style,
-                        model: snapshot.displayConfig.imageModel || snapshot.displayConfig.model,
-                        config: { ...snapshot.displayConfig, count: "1" },
-                        references: snapshot.references,
-                        durationMs: performance.now() - taskStartedAt,
-                        successCount: 1,
-                        failCount: 0,
-                        status: "成功",
-                        images: [durableImage],
-                        errors: [],
-                        errorDetails: [],
-                        categoryIds: activeResultCategoryId ? [activeResultCategoryId] : [],
-                    }),
-                );
-                message.success("图片已生成");
-            } catch (err) {
-                const errMsg = errorMessage(err);
-                const errDetail = errorDetail(err);
-                
-                // 立即保存单张失败日志
-                await saveLog(
-                    buildLog({
-                        prompt: snapshot.text,
-                        style: snapshot.style,
-                        model: snapshot.displayConfig.imageModel || snapshot.displayConfig.model,
-                        config: { ...snapshot.displayConfig, count: "1" },
-                        references: snapshot.references,
-                        durationMs: performance.now() - taskStartedAt,
-                        successCount: 0,
-                        failCount: 1,
-                        status: "失败",
-                        images: [],
-                        errors: [errMsg],
-                        errorDetails: [errDetail],
-                        categoryIds: activeResultCategoryId ? [activeResultCategoryId] : [],
-                    }),
-                );
-                message.error(errMsg || "生成失败");
-            } finally {
-                // 任务完成，从进行中状态移除
-                setResults((value) => value.filter((item) => item.id !== id));
-            }
-        });
-
-        await Promise.allSettled(tasks);
-    };
-
     const downloadImage = async (image: GeneratedImage, index: number) => {
         try {
             const dataUrl = await imageToDataUrl(image);
@@ -965,13 +874,7 @@ export default function ImagePage() {
                     if (!active()) return null;
                     if (current.status === "succeeded") {
                         if (!current.urls?.length) return { ...log.task!, id: current.id, status: "failed", progress: 100, error: { message: "工作流完成但没有返回图片" } };
-                        const stored = await Promise.all(current.urls.map((url) => {
-                            const storageKey = comfyOutputStorageKey(url);
-                            return storageKey
-                                ? Promise.resolve({ url, storageKey, width: 0, height: 0, bytes: 0, mimeType: "image/png" })
-                                : uploadImage(url, { token: context.token });
-                        }));
-                        if (!active()) return null;
+                        const stored = current.urls.map((url) => ({ url, storageKey: comfyOutputStorageKey(url), width: 0, height: 0, bytes: 0, mimeType: "image/png" }));
                         return { ...log.task!, id: current.id, status: "completed", progress: 100, url: stored[0].url, image_url: stored[0].url, image_urls: stored.map((item) => item.url), imageStorage: stored, storageKey: stored[0].storageKey };
                     }
                     return { ...log.task!, id: current.id, status: current.status, progress: current.progress, error: current.error ? { message: current.error } : undefined };
@@ -985,7 +888,7 @@ export default function ImagePage() {
             const taskById = new Map(tasks.map((task) => [task.id, task]));
             await Promise.all(
                 pendingLogs.map(async (log) => {
-                    const logActive = () => !log.providerWorkflowRef || active();
+                    const logActive = active;
                     if (!logActive()) return;
                     const task = taskById.get(imageLogTaskId(log));
                     if (!task) {
@@ -1119,7 +1022,7 @@ export default function ImagePage() {
         const requestModel = configOverride?.imageModel || configOverride?.model || model;
         const requestChannelId = resolveImageChannelId(baseConfig, requestModel, configOverride?.imageChannelId, configOverride?.activeChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId);
         const requestConfig = { ...baseConfig, model: requestModel, imageModel: requestModel, activeChannelId: requestChannelId, imageChannelId: requestChannelId, count: "1" };
-        if (workflowRef && !token) { message.warning("工作流生成请先登录"); return null; }
+        if (!token) { message.warning("生成图片请先登录"); return null; }
         if (!workflowRef && !isAiConfigReady(requestConfig, requestModel)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
@@ -1136,22 +1039,6 @@ export default function ImagePage() {
         };
     };
 
-    const runGenerationTask = async (resultId: string, snapshot: RequestSnapshot) => {
-        const itemStartedAt = performance.now();
-        try {
-            const result = snapshot.references.length ? await requestEdit(snapshot.requestConfig, snapshot.requestText, snapshot.references) : await requestGeneration(snapshot.requestConfig, snapshot.requestText);
-            const image = result[0];
-            if (!image) throw new Error("接口没有返回图片");
-            const meta = image.width && image.height && image.mimeType ? { width: image.width, height: image.height, mimeType: image.mimeType } : await readImageMeta(image.dataUrl);
-            const nextImage: GeneratedImage = { ...image, durationMs: performance.now() - itemStartedAt, width: meta.width, height: meta.height, bytes: image.bytes || getDataUrlByteSize(image.dataUrl), mimeType: image.mimeType || meta.mimeType };
-            setResults((value) => updateResult(value, resultId, { status: "success", image: nextImage, durationMs: nextImage.durationMs }));
-            return nextImage;
-        } catch (error) {
-            setResults((value) => updateResult(value, resultId, { status: "failed", error: errorMessage(error), errorDetail: errorDetail(error), durationMs: performance.now() - itemStartedAt }));
-            throw error;
-        }
-    };
-
     const retryResult = (result: GenerationResult) => {
         const retryChannelId = imageTaskChannelId(result.task);
         const snapshot = buildRequestSnapshot({ promptText: result.prompt, referenceItems: result.references, taskCount: 1, configOverride: { ...result.config, ...(retryChannelId ? { imageChannelId: retryChannelId, activeChannelId: retryChannelId } : {}) }, workflowRef: result.providerWorkflowRef || null, style: result.style });
@@ -1161,7 +1048,7 @@ export default function ImagePage() {
     };
 
     const handleWorkflowTaskStarted = (task: WorkflowExternalTaskStart) => {
-        if (usesBackendImageTasks(effectiveConfig)) {
+        if (token) {
             setResultViewMode("all");
             setActiveResultCategoryId(null);
             return;
@@ -2396,19 +2283,6 @@ function ReferenceThumbnailOverlay({ references, className = "" }: { references?
             {(references || []).length > visibleReferences.length ? <span className="px-1 text-[10px] text-white">+{(references || []).length - visibleReferences.length}</span> : null}
         </div>
     );
-}
-
-function createPendingResult(id: string, snapshot: RequestSnapshot): GenerationResult {
-    return {
-        id,
-        status: "pending",
-        createdAt: Date.now(),
-        prompt: snapshot.text,
-        style: snapshot.style,
-        model: snapshot.displayConfig.imageModel || snapshot.displayConfig.model,
-        config: snapshot.displayConfig,
-        references: snapshot.references,
-    };
 }
 
 function generationLogStorageKeys(log: GenerationLog) {

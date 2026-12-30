@@ -20,6 +20,12 @@ function proxyHeaders(request: NextRequest) {
 
 function responseHeaders(response: Response) {
     const headers = new Headers(response.headers);
+    const headersWithCookies = response.headers as Headers & { getSetCookie?: () => string[] };
+    const cookies = headersWithCookies.getSetCookie?.();
+    if (cookies) {
+        headers.delete("set-cookie");
+        for (const cookie of cookies) headers.append("set-cookie", cookie);
+    }
     headers.delete("content-length");
     headers.delete("content-encoding");
     headers.delete("transfer-encoding");
@@ -39,7 +45,7 @@ async function proxy(request: NextRequest, context: RouteContext) {
             body: hasBody ? request.body : undefined,
             duplex: hasBody ? "half" : undefined,
             redirect: "manual",
-            signal: request.headers.get("X-Canvas-Node-Request") === "true" ? request.signal : undefined,
+            signal: request.signal,
         } as RequestInit & { duplex?: "half" });
 
         return new Response(response.body, {

@@ -75,7 +75,6 @@ export function CanvasVoicePresetSelector({ value, valueName, onChange }: Canvas
         <Button
             type="text"
             size="small"
-            type="text"
             className="!h-8 !w-8 !min-w-8 !shrink-0 !rounded-full !p-0 transition-colors hover:!bg-[var(--canvas-toolbar-hover)]"
             style={{ "--canvas-toolbar-hover": theme.toolbar.itemHover, background: value || selected ? "var(--brand-accent-soft)" : "transparent", color: value || selected ? "var(--brand-accent)" : theme.node.text } as CSSProperties}
             icon={<Mic className="size-4" />}

@@ -488,7 +488,7 @@ export function CanvasAssistantPanel({
             );
             assertCanvasImageAnnotationsReady(references);
             updateMessage(session.id, userMessage.id, {
-                references: modelReferences.map((reference) => reference.type.startsWith("image/") && reference.dataUrl.startsWith("data:")
+                references: modelReferences.map((reference) => reference.type.startsWith("image/") && reference.dataUrl?.startsWith("data:")
                     ? { ...reference, storageKey: undefined, url: undefined, annotationStatus: "ready" as const }
                     : reference),
             });
@@ -558,7 +558,7 @@ export function CanvasAssistantPanel({
 
     const sendMessageRef = useRef(sendMessage);
     sendMessageRef.current = sendMessage;
-    const submit = async (nextPrompt = prompt, referenceIds = composerReferenceIds) => {
+    const submit = async (nextPrompt = drafts.current[mode]?.prompt || "", referenceIds = composerReferenceIds) => {
         const text = nextPrompt.trim();
         if ((!text && !selectedSkills.length) || isRunning) return;
         await sendMessage(text, resolveReferences(referenceIds));

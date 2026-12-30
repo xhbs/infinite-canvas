@@ -8,9 +8,10 @@ import { Brush, ChevronLeft, ChevronRight, Download, Film, Globe2, Home, ImageIc
 import { saveAs } from "file-saver";
 
 import { stopCanvasTask } from "@/services/api/canvas-tasks";
-import { createCanvasImageTask, pollCanvasImageTaskStatus, requestImageQuestion, type CanvasImageTask } from "@/services/api/image";
-import { createCanvasAudioTask, pollCanvasAudioTaskStatus, type CanvasAudioTask } from "@/services/api/audio";
-import { cleanupUpyunReferences, createVideoGenerationTask, pollVideoGenerationTaskStatus, VIDEO_POLL_INTERVAL_MS, type VideoPreparationStage, type VideoResponse } from "@/services/api/video";
+import { useCanvasEvents } from "../stores/use-canvas-events";
+import { createCanvasImageTask, requestImageQuestion, type CanvasImageTask } from "@/services/api/image";
+import { createCanvasAudioTask, type CanvasAudioTask } from "@/services/api/audio";
+import { createVideoGenerationTask, type VideoPreparationStage, type VideoResponse } from "@/services/api/video";
 import { comfyOutputStorageKey, getWorkflowTask, submitWorkflowTask, workflowMediaSource, type WorkflowGenerationTask } from "@/services/api/workflow-generation";
 import type { WorkflowRef } from "@/lib/workflow-channel";
 import { channelProtocolForConfig, defaultConfig, resolveModelForCapability, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -423,6 +424,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     const appliedViewportRef = useRef<CanvasProject["viewport"] | null>(null);
     const appliedPanelsRef = useRef<Pick<CanvasProject, "sidePanel" | "agentPanel"> | null>(null);
     const hydrated = useCanvasStore((state) => state.hydrated);
+    useCanvasEvents(projectId, hydrated);
     const createProject = useCanvasStore((state) => state.createProject);
     const openProject = useCanvasStore((state) => state.openProject);
     const updateProject = useCanvasStore((state) => state.updateProject);
@@ -659,9 +661,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             pollingAudioNodeIdsRef.current.get(nodeId)?.abort();
             updateTaskNodes((prev) => prev.map((item) => ((item.id === nodeId && item.metadata?.clientTaskId === id && item.metadata?.status === "stopping") || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata.imageTaskId === root?.metadata?.imageTaskId && item.metadata.status === "stopping")) ? { ...item, metadata: { ...item.metadata, ...(item.metadata?.batchRootId ? { count: 1 } : {}), status: "stopped", durationMs: Date.now() - (item.metadata?.startedAt || Date.now()), errorDetails: undefined } } : item));
             if (kind === "video") {
-                const task = (await run.submission?.catch(() => undefined) || run.task) as VideoResponse | undefined;
-                const remaining = await cleanupUpyunReferences(task?.upyunReferenceKeys || node.metadata?.videoTaskUpyunReferenceKeys || []);
-                updateTaskNodes((prev) => prev.map((item) => item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoTaskUpyunReferenceKeys: remaining, videoPreparationStage: undefined, videoTaskStatus: "cancelled" } } : item));
+                updateTaskNodes((prev) => prev.map((item) => item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoPreparationStage: undefined, videoTaskStatus: "cancelled" } } : item));
             }
         } catch (error) {
             const errorDetails = error instanceof Error ? error.message : "停止失败，请重试停止";
@@ -942,122 +942,15 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
         void saveAgentSessions(projectId, { sessions: chatSessions, activeSessionId: activeChatId });
     }, [activeChatId, agentOnly, chatSessions, projectId, projectLoaded]);
 
-    const pollVideoNode = useCallback((node: CanvasNodeData) => {
-        if (pollingVideoNodeIdsRef.current.has(node.id) || nodeTaskRunsRef.current.get(node.id)?.submission || node.metadata?.videoPreparationStage === "preparing" || node.metadata?.videoPreparationStage === "uploading") return;
-        const taskId = canvasVideoTaskId(node.metadata);
-        const workflowToken = node.metadata?.workflowRef ? useUserStore.getState().token : "";
-        const generationConfig = buildGenerationConfig(effectiveConfig, node, "video");
-        if (!taskId || (!node.metadata?.workflowRef && !isAiConfigReady(generationConfig, generationConfig.model))) {
-            const errorDetails = taskId ? "视频模型配置不可用，无法查询原任务" : "找不到远端视频任务 ID，无法继续查询";
-            setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, videoPollingError: true } } : item));
-            return;
-        }
-        const controller = new AbortController();
-        pollingVideoNodeIdsRef.current.set(node.id, controller);
-        void (node.metadata?.workflowRef
-            ? getWorkflowTask(workflowToken, taskId, controller.signal).then((task) => workflowVideoTask(task, workflowToken))
-            : pollVideoGenerationTaskStatus(generationConfig, canvasVideoTaskFromMetadata(node.metadata), controller.signal))
-            .then((result) => {
-                if (controller.signal.aborted) return;
-                const task = rememberNodeTask(node.id, node.metadata?.clientTaskId, result);
-                if (!isNodeTaskActive(node.id, node.metadata?.clientTaskId)) return;
-                setNodes((prev) => applyCanvasVideoTaskUpdate(prev, node.id, task, generationConfig, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId));
-            })
-            .catch((error) => {
-                if (controller.signal.aborted || !isNodeTaskActive(node.id, node.metadata?.clientTaskId)) return;
-                const errorDetails = error instanceof Error ? error.message : "视频任务查询失败";
-                setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.clientTaskId === node.metadata?.clientTaskId
-                    ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, videoPollingError: true } }
-                    : item));
-            })
-            .finally(() => {
-                if (pollingVideoNodeIdsRef.current.get(node.id) === controller) pollingVideoNodeIdsRef.current.delete(node.id);
-            });
-    }, [effectiveConfig, isAiConfigReady, isNodeTaskActive, rememberNodeTask]);
+    const reloadVideoNode = useCallback(async () => {
+        await useCanvasStore.getState().reloadProject(projectId);
+    }, [projectId]);
 
-    const reloadVideoNode = useCallback(async (node: CanvasNodeData) => {
-        const taskId = canvasVideoTaskId(node.metadata);
-        if (!taskId) return;
-        const config = buildGenerationConfig(effectiveConfig, node, "video");
-        try {
-            const task = node.metadata?.workflowRef
-                ? await getWorkflowTask(useUserStore.getState().token, taskId).then((workflowTask) => ({ id: workflowTask.id, status: workflowTask.status === "succeeded" ? "completed" : workflowTask.status, video_url: workflowTask.urls?.[0], url: workflowTask.urls?.[0], upstreamVideoUrl: workflowTask.urls?.[0], storageKey: comfyOutputStorageKey(workflowTask.urls?.[0] || "") }))
-                : await pollVideoGenerationTaskStatus(config, canvasVideoTaskFromMetadata(node.metadata), undefined, true);
-            const url = task.video_url || task.url || "";
-            if (!url) throw new Error("任务记录中没有视频地址");
-            setNodes((nodes) => nodes.map((item) => item.id === node.id && canvasVideoTaskId(item.metadata) === taskId
-                ? { ...item, metadata: { ...item.metadata, content: url, storageKey: task.storageKey || comfyOutputStorageKey(url), upstreamVideoUrl: task.upstreamVideoUrl || task.video_url || task.url || item.metadata?.upstreamVideoUrl, status: NODE_STATUS_SUCCESS, errorDetails: undefined, videoPollingError: false, videoTaskTerminal: false, videoPreparationStage: undefined, videoTaskStatus: "completed" } }
-                : item));
-            message.success("已重新获取视频地址");
-            return url;
-        } catch (error) {
-            const detail = error instanceof Error ? error.message : "视频地址获取失败";
-            message.error(detail);
-            throw error;
-        }
-    }, [effectiveConfig, message]);
+    const handleContinueVideoPolling = useCallback(() => {
+        void useCanvasStore.getState().reloadProject(projectId).catch((error) => message.error(error instanceof Error ? error.message : "画布同步失败"));
+    }, [message, projectId]);
 
-    const handleContinueVideoPolling = useCallback((node: CanvasNodeData) => {
-        pollingVideoNodeIdsRef.current.get(node.id)?.abort();
-        pollingVideoNodeIdsRef.current.delete(node.id);
-        setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.videoTaskTerminal !== true
-            ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined, videoPollingError: false, videoPreparationStage: undefined } }
-            : item));
-        pollVideoNode(node);
-    }, [pollVideoNode]);
 
-    useEffect(() => {
-        if (!projectLoaded) return;
-        const pollCanvasTasks = () => {
-            nodesRef.current.filter((node) => node.metadata?.status === "stopping" && !node.metadata.errorDetails).forEach((node) => { void handleStopNode(node.id); });
-            const videoTargets = nodesRef.current.filter((node) => node.type === CanvasNodeType.Video && node.metadata?.status === NODE_STATUS_LOADING && !node.metadata.content && canvasVideoTaskId(node.metadata));
-            videoTargets.forEach(pollVideoNode);
-            const imageTargets = nodesRef.current.filter((node) => isCanvasImageNodeType(node.type) && node.metadata?.status === NODE_STATUS_LOADING && !node.metadata.content && node.metadata.imageTaskId);
-            imageTargets.forEach((node) => {
-                if (pollingImageNodeIdsRef.current.has(node.id) || !node.metadata?.imageTaskId) return;
-                const workflowToken = node.metadata.workflowRef ? useUserStore.getState().token : "";
-                const controller = new AbortController();
-                pollingImageNodeIdsRef.current.set(node.id, controller);
-                void (node.metadata.workflowRef
-                    ? getWorkflowTask(workflowToken, node.metadata.imageTaskId, controller.signal).then((task) => workflowImageTask(task, workflowToken))
-                    : pollCanvasImageTaskStatus(node.metadata.imageTaskId, controller.signal))
-                    .then((result) => {
-                        if (controller.signal.aborted) return;
-                        const task = rememberNodeTask(node.metadata?.clientTaskId ? node.id : node.metadata?.primaryImageId || node.id, node.metadata?.clientTaskId || node.metadata?.imageTaskId, result);
-                        if (!node.metadata?.isBatchRoot && !isNodeTaskActive(node.id, node.metadata?.clientTaskId)) return;
-                        setNodes((prev) => applyCanvasImageTaskUpdate(prev, node.id, task, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId));
-                        setConnections((prev) => node.metadata?.isBatchRoot || isNodeTaskActive(node.id, node.metadata?.clientTaskId) ? applyCanvasImageTaskConnections(prev, node.id, task, node.metadata?.batchRootId) : prev);
-                    })
-                    .catch(() => undefined)
-                    .finally(() => {
-                        pollingImageNodeIdsRef.current.delete(node.id);
-                    });
-            });
-            const audioTargets = nodesRef.current.filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.status === NODE_STATUS_LOADING && !node.metadata.content && node.metadata.audioTaskId);
-            audioTargets.forEach((node) => {
-                if (pollingAudioNodeIdsRef.current.has(node.id) || !node.metadata?.audioTaskId) return;
-                const workflowToken = node.metadata.workflowRef ? useUserStore.getState().token : "";
-                const controller = new AbortController();
-                pollingAudioNodeIdsRef.current.set(node.id, controller);
-                void (node.metadata.workflowRef
-                    ? getWorkflowTask(workflowToken, node.metadata.audioTaskId, controller.signal).then((task) => workflowAudioTask(task, workflowToken))
-                    : pollCanvasAudioTaskStatus(node.metadata.audioTaskId, controller.signal))
-                    .then((task) => {
-                        if (controller.signal.aborted) return;
-                        rememberNodeTask(node.id, node.metadata?.clientTaskId, task);
-                        if (!isNodeTaskActive(node.id, node.metadata?.clientTaskId)) return;
-                        setNodes((prev) => applyCanvasAudioTaskUpdate(prev, node.id, task, node.metadata?.startedAt || Date.now(), node.metadata?.clientTaskId));
-                    })
-                    .catch(() => undefined)
-                    .finally(() => {
-                        pollingAudioNodeIdsRef.current.delete(node.id);
-                    });
-            });
-        };
-        pollCanvasTasks();
-        const timer = window.setInterval(pollCanvasTasks, VIDEO_POLL_INTERVAL_MS);
-        return () => window.clearInterval(timer);
-    }, [effectiveConfig, handleStopNode, isAiConfigReady, isNodeTaskActive, pollVideoNode, projectLoaded, rememberNodeTask]);
 
     useEffect(() => {
         if (!hasLoadingTimedNodes) return;
@@ -6687,6 +6580,7 @@ function canvasTaskMediaURL(task: CanvasImageTask | CanvasAudioTask | VideoRespo
 function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: VideoResponse & CanvasTaskMediaSize, config: AiConfig, startedAt: number, fallbackSize: { width: number; height: number }, clientTaskId?: string) {
     const target = nodes.find((node) => node.id === nodeId);
     if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !canvasVideoTaskCompleted(task)) || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
+    if (target.metadata?.status === NODE_STATUS_SUCCESS && target.metadata.content && !canvasVideoTaskCompleted(task)) return nodes;
     return nodes.map((node) => {
         if (node.id !== nodeId) return node;
         const progress = typeof task.progress === "number" ? Math.max(0, Math.min(100, task.progress)) : node.metadata?.progress || 0;
@@ -6760,6 +6654,7 @@ function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: string, tas
     if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !canvasTaskCompleted(task.status) && !canvasImageTaskURLs(task).length && task.status.toLowerCase() !== "failed") || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
     if (target.metadata?.isBatchRoot && target.metadata.imageTaskId !== task.id) return nodes;
     const urls = canvasImageTaskURLs(task);
+    if (target.metadata?.status === NODE_STATUS_SUCCESS && target.metadata.content && !canvasTaskCompleted(task.status) && !urls.length) return nodes;
     const updated = nodes.map((node) => {
         if (node.id !== nodeId) return node;
         const progress = typeof task.progress === "number" ? Math.max(0, Math.min(100, task.progress)) : node.metadata?.progress || 0;
@@ -6984,6 +6879,7 @@ function applyCanvasImageTaskConnections(connections: CanvasConnection[], nodeId
 function applyCanvasAudioTaskUpdate(nodes: CanvasNodeData[], nodeId: string, task: CanvasAudioTask, startedAt: number, clientTaskId?: string) {
     const target = nodes.find((node) => node.id === nodeId);
     if (!target || target.metadata?.status === "stopped" || (target.metadata?.status === "stopping" && !canvasTaskCompleted(task.status) && !task.audio_url && !task.url) || (clientTaskId && target.metadata?.clientTaskId !== clientTaskId)) return nodes;
+    if (target.metadata?.status === NODE_STATUS_SUCCESS && target.metadata.content && !canvasTaskCompleted(task.status) && !task.audio_url && !task.url) return nodes;
     return nodes.map((node) => {
         if (node.id !== nodeId) return node;
         const progress = typeof task.progress === "number" ? Math.max(0, Math.min(100, task.progress)) : node.metadata?.progress || 0;

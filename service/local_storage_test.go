@@ -141,7 +141,7 @@ func TestLocalStorageLifecycle(t *testing.T) {
 		}
 		// 更换全局配置后仍可按固定 provider 读取和删除旧本机对象。
 		saveSettings(model.PrivateStorageSetting{Mode: "server_sqlite_s3", Providers: []model.StorageProvider{{Type: model.StorageProviderTypeS3, Endpoint: "https://s3.invalid", Bucket: "assets", AccessKeyID: "test", SecretAccessKey: "test", Enabled: true}}})
-		download, err := DownloadStorageObject(upload.ID, "bytes=2-4")
+		download, err := DownloadStorageObject(owner, upload.ID, "bytes=2-4")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +177,7 @@ func TestLocalStorageLifecycle(t *testing.T) {
 		if err := os.Remove(filepath.Join(config.Cfg.LocalStorageDir, missing.ID)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := DownloadStorageObject(missing.ID, ""); !errors.Is(err, os.ErrNotExist) {
+		if _, err := DownloadStorageObject(owner, missing.ID, ""); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("missing read: %v", err)
 		}
 		if err := DeleteStorageObject(owner, missing.ID, nil); err != nil {

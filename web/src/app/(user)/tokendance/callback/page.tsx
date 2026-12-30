@@ -85,7 +85,12 @@ export default function TokenDanceCallbackPage() {
                 if (!state.channelId) throw new Error("对应的 TokenDance 渠道不存在");
 
                 const store = useConfigStore.getState();
-                const channels = normalizeLocalChannels(store.config);
+                const accountToken = useUserStore.getState().token;
+                if (!accountToken) throw new Error("请先登录画布");
+                const remote = await fetchUserConfig(accountToken);
+                if (useUserStore.getState().token !== accountToken) throw new Error("登录状态已变化，请重新登录");
+                const { workflowChannels, channelTranslations, ...modelConfig } = remote.modelConfig || {};
+                const channels = normalizeLocalChannels(modelConfig);
                 const target = channels.find((channel) =>
                     channel.id === state.channelId && channel.protocol === "tokendance",
                 );
@@ -96,21 +101,14 @@ export default function TokenDanceCallbackPage() {
                 );
                 const nextConfig = {
                     ...store.config,
+                    ...modelConfig,
                     localChannels: nextChannels,
                     ...(channels[0]?.id === state.channelId ? { apiKey: key } : {}),
                 };
 
-                const accountToken = useUserStore.getState().token;
-                if (accountToken) {
-                    const remote = await fetchUserConfig(accountToken);
-                    if (useUserStore.getState().token !== accountToken) {
-                        throw new Error("登录状态已变化，请重新登录");
-                    }
-                    await syncUserModelConfig(accountToken, nextConfig, remote.modelConfig?.workflowChannels);
-                }
-
-                store.updateConfig("localChannels", nextChannels);
-                if (channels[0]?.id === state.channelId) store.updateConfig("apiKey", key);
+                await syncUserModelConfig(accountToken, nextConfig, workflowChannels, channelTranslations);
+                if (useUserStore.getState().token !== accountToken) throw new Error("登录状态已变化，请重新登录");
+                useConfigStore.setState({ config: nextConfig });
 
                 sessionStorage.removeItem(storageKey);
                 message.success("TokenDance 登录成功，API Key 已填入");

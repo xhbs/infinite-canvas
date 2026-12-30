@@ -281,10 +281,10 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                                         </span>
                                         {node.metadata?.status && node.metadata.status !== "idle" ? (
                                             <span
-                                                className={cn("size-2 shrink-0 rounded-full", node.metadata.status === "running" && "animate-pulse")}
+                                                className={cn("size-2 shrink-0 rounded-full", node.metadata.status === "loading" && "animate-pulse")}
                                                 style={{
                                                     background: STATUS_COLOR[node.metadata.status] || "transparent",
-                                                    boxShadow: node.metadata.status === "running" ? "0 0 8px var(--brand-accent)" : undefined,
+                                                    boxShadow: node.metadata.status === "loading" ? "0 0 8px var(--brand-accent)" : undefined,
                                                 }}
                                             />
                                         ) : null}

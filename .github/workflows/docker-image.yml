@@ -10,7 +10,7 @@ permissions:
   packages: write
 
 env:
-  IMAGE_NAME: ghcr.io/${{ github.repository }}
+  IMAGE_NAME: ghcr.io/${{ github.repository }}-server
 
 jobs:
   meta:
@@ -23,8 +23,10 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
+          flavor: latest=auto
           tags: |
             type=ref,event=tag
+            type=raw,value=latest
             type=sha,prefix=
 
   build:

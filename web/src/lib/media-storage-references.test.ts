@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectBrowserMedia, replaceMediaReferences } from "./media-storage-references.ts";
+import { collectBrowserMedia, replaceMediaReferences } from "./media-storage-references";
 
 test("collects annotation originals, nested layers, drafts, audio and cover files once", () => {
     const input = {

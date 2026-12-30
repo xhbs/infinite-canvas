@@ -76,7 +76,7 @@ export function AppConfigModal() {
     const user = useUserStore((state) => state.user);
     const effectiveConfig = useEffectiveConfig();
     const modelChannel = publicSettings?.modelChannel;
-    const isLoggedIn = Boolean(token && user);
+    const isLoggedIn = Boolean(user);
     const canUseRemoteChannel = isLoggedIn && (user?.role === "admin" || modelChannel?.allowUserRemoteChannel === true);
     const allowCustomChannel = isLoggedIn && modelChannel?.allowCustomChannel === true;
     const effectiveMode = canUseRemoteChannel ? (allowCustomChannel ? config.channelMode : "remote") : "local";
@@ -120,7 +120,7 @@ export function AppConfigModal() {
         setUserStorage(loadUserS3StorageProvider() || defaultUserStorageProvider());
         setUserWebDAVStorage(loadUserWebDAVStorageProvider() || defaultUserWebDAVStorageProvider());
         accountConfigRef.current = { ready: false };
-        if (!isConfigOpen || !token || !user?.id) return;
+        if (!isConfigOpen || !user?.id) return;
         const accountToken = token;
         const accountId = user.id;
         const translationRevision = useChannelTranslationStore.getState().revisions[accountId] || 0;
@@ -188,14 +188,29 @@ export function AppConfigModal() {
         };
     }, [isConfigOpen]);
 
+    const saveModelConfig = async (accountToken: string) => {
+        const configToSave: AiConfig = { ...config, channelMode: effectiveMode };
+        const workflowChannels = normalizeLocalChannels(config).filter((channel) => isWorkflowProtocol(channel.protocol));
+        let workflowData = accountConfigRef.current.workflowChannels;
+        if (config.workflowSyncTouched) {
+            const stored = user?.id ? await listWorkflowChannels(user.id) : [];
+            const activeKeys = new Set(workflowChannels.map((channel) => `${channel.protocol}:${channel.id}`));
+            workflowData = stored.filter((channel) => activeKeys.has(`${channel.protocol}:${channel.channelId}`));
+        }
+        const translations = user?.id && accountConfigRef.current.ready
+            ? await useChannelTranslationStore.getState().list(user.id, normalizeLocalChannels(configToSave).map((channel) => channel.id)) : undefined;
+        await syncUserModelConfig(accountToken, configToSave, workflowData, translations);
+    };
+
     const finishConfig = async () => {
+        if (!user) { message.warning("请先登录后再保存配置"); return; }
         const localIncomplete = effectiveMode === "local" && normalizeLocalChannels(config).filter((channel) => !isWorkflowProtocol(channel.protocol)).some((channel) => !channel.baseUrl.trim() || !channel.apiKey.trim());
         const modelIncomplete = !modelConfig.imageModel.trim() || !modelConfig.videoModel.trim() || !modelConfig.textModel.trim();
 		if (userStorage.enabled && userWebDAVStorage.enabled) {
 			message.error("S3/R2 与 WebDAV 不能同时启用");
 			return;
 		}
-		if (token && !accountConfigRef.current.ready) {
+		if (!accountConfigRef.current.ready) {
 			message.warning("账号配置仍在加载，请稍后再保存");
 			return;
 		}
@@ -208,24 +223,12 @@ export function AppConfigModal() {
         saveUpyunReferenceStorage(upyunReferenceStorage);
         setSavingConfig(true);
 		try {
-			if (token) {
-                const configToSave = effectiveMode === "local" && config.channelMode !== "local" ? { ...config, channelMode: "local" as const } : config;
-                const workflowChannels = normalizeLocalChannels(config).filter((channel) => isWorkflowProtocol(channel.protocol));
-                let workflowData = accountConfigRef.current.workflowChannels;
-                if (config.workflowSyncTouched) {
-                    const stored = user?.id ? await listWorkflowChannels(user.id) : [];
-                    const activeKeys = new Set(workflowChannels.map((channel) => `${channel.protocol}:${channel.id}`));
-                    workflowData = stored.filter((channel) => activeKeys.has(`${channel.protocol}:${channel.channelId}`));
-                }
-                const translations = user?.id && accountConfigRef.current.ready
-                    ? await useChannelTranslationStore.getState().list(user.id, normalizeLocalChannels(configToSave).map((channel) => channel.id)) : undefined;
-                await syncUserModelConfig(token, configToSave, workflowData, translations);
-            }
+            await saveModelConfig(token);
             const providers = {
                 ...(config.syncStorageConfig || remoteStorageSyncEnabled ? { s3: config.syncStorageConfig ? userStorage : { ...userStorage, enabled: false, endpoint: "", bucket: "", accessKeyId: "", secretAccessKey: "" } } : {}),
                 ...(config.syncWebDAVStorageConfig || remoteWebDAVStorageSyncEnabled ? { webdav: config.syncWebDAVStorageConfig ? userWebDAVStorage : { ...userWebDAVStorage, enabled: false, endpoint: "", username: "", password: "" } } : {}),
             };
-            if (token && canUseUserStorageProvider && Object.keys(providers).length) {
+            if (canUseUserStorageProvider && Object.keys(providers).length) {
                 await syncUserStorageProvider(token, providers);
                 setRemoteStorageSyncEnabled(config.syncStorageConfig);
                 setRemoteWebDAVStorageSyncEnabled(config.syncWebDAVStorageConfig);
@@ -233,8 +236,7 @@ export function AppConfigModal() {
             clearImageStorageCache();
             clearFileStorageCache();
             setConfigDialogOpen(false);
-            if ((config.syncStorageConfig || config.syncWebDAVStorageConfig) && !token) message.warning("请登录后再同步配置");
-            else if (localIncomplete || modelIncomplete) message.warning("部分模型或本地渠道密钥尚未配置完整，配置已保存");
+            if (localIncomplete || modelIncomplete) message.warning("部分模型或自定义渠道密钥尚未配置完整，配置已保存");
             else message.success(shouldPromptContinue ? "配置已保存，请继续刚才的请求" : "配置已保存");
             clearPromptContinue();
         } catch (error) {
@@ -249,7 +251,7 @@ export function AppConfigModal() {
         const allChannels = normalizeLocalChannels(config);
         const channels = allChannels.filter((channel) => !isWorkflowProtocol(channel.protocol));
         if (channels.some((channel) => !channel.baseUrl.trim() || !channel.apiKey.trim())) {
-            message.error("请先填写所有本地渠道的 Base URL 和 API Key");
+            message.error("请先填写所有自定义渠道的 Base URL 和 API Key");
             return;
         }
         setLoadingModels(true);
@@ -312,9 +314,19 @@ export function AppConfigModal() {
         void useChannelTranslationStore.getState().save(user?.id || "guest", id, "").catch((error) => message.error(error instanceof Error ? error.message : "删除传参配置失败"));
     };
 
-    const loginTokenDance = (channelId: string) => {
-        void startTokenDanceOAuth({ target: "local", channelId })
-            .catch((error) => message.error(error instanceof Error ? error.message : "TokenDance 登录失败"));
+    const loginTokenDance = async (channelId: string) => {
+        if (!user || !accountConfigRef.current.ready) {
+            message.warning("请先登录并等待账号配置加载完成");
+            return;
+        }
+        try {
+            // 授权跨页面跳转，先保存新渠道，回调时再从账号配置读取。
+            await saveModelConfig(token);
+            if (useUserStore.getState().token !== token) throw new Error("登录状态已变化");
+            await startTokenDanceOAuth({ target: "local", channelId });
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "TokenDance 登录失败");
+        }
     };
 
     const openLocalModelSelector = (channel: LocalModelChannel) => setModelSelectChannelId(channel.id);
@@ -325,7 +337,7 @@ export function AppConfigModal() {
         if (!modelSelectChannelId) return;
         const accountId = user?.id || "guest";
         if (parameterTranslation !== undefined && source !== parameterTranslation) {
-            if (token && !accountConfigRef.current.ready) throw new Error("账号配置尚未加载成功，请重新打开设置后保存传参配置");
+            if (user && !accountConfigRef.current.ready) throw new Error("账号配置尚未加载成功，请重新打开设置后保存传参配置");
             const latest = (await useChannelTranslationStore.getState().load(accountId))[modelSelectChannelId] || "";
             if (latest !== parameterTranslation) throw new Error("渠道传参配置已更新，请重新打开模型设置后保存");
             await useChannelTranslationStore.getState().save(accountId, modelSelectChannelId, source);
@@ -346,7 +358,7 @@ export function AppConfigModal() {
     };
 
     const syncPersonalWorkflows = async () => {
-        if (!token || !user || !modelSelectChannel || !isWorkflowProtocol(modelSelectChannel.protocol)) {
+        if (!user || !modelSelectChannel || !isWorkflowProtocol(modelSelectChannel.protocol)) {
             throw new Error("请先登录并选择工作流渠道");
         }
         const accountToken = token;
@@ -379,7 +391,7 @@ export function AppConfigModal() {
     };
 
     const finishWorkflowChannel = () => {
-        if (!token || !user) {
+        if (!user) {
             closeLocalModelSelector();
             return;
         }
@@ -399,7 +411,7 @@ export function AppConfigModal() {
 
 
     const measureStorage = async (provider: UserStorageProvider) => {
-        if (!token) {
+        if (!user) {
             message.warning("请先登录后再统计容量");
             return;
         }
@@ -460,7 +472,7 @@ export function AppConfigModal() {
                                 value={effectiveMode}
                                 onChange={(value) => updateConfig("channelMode", value as AiConfig["channelMode"])}
                                 options={[
-                                    { label: "本地直连", value: "local" },
+                                    { label: "自定义渠道", value: "local" },
                                     { label: "云端渠道", value: "remote" },
                                 ]}
                             />
@@ -471,7 +483,7 @@ export function AppConfigModal() {
                             <div className="mb-5 space-y-3 rounded-xl border border-[var(--glass-border)] bg-[var(--glass-surface-subtle)] p-3.5 shadow-[inset_0_1px_0_var(--glass-highlight)]">
                                 <div className="flex items-center justify-between gap-3">
                                     <div>
-                                        <div className="text-sm font-medium">本地模型渠道</div>
+                                        <div className="text-sm font-medium">自定义模型渠道</div>
                                         <div className="mt-1 text-xs text-[var(--muted-foreground)]">可为生图、视频、文本、音频分别选择不同渠道的模型。</div>
                                     </div>
                                     <Button size="small" onClick={addLocalChannel}>
@@ -680,7 +692,7 @@ export function AppConfigModal() {
                             <div>
                                 <div className="text-sm font-medium">又拍云参考图直传</div>
                                 <div className="mt-1 text-xs text-[var(--muted-foreground)]">
-                                    Chengmeng 等需要公网图片地址的视频模型会在提交任务前上传本次用到的本地参考图；图片由浏览器发送给本机画布，再由本机 Go 服务上传到又拍云，不经过你的低配远程服务器。
+                                    Chengmeng 等模型需要公网图片地址，提交任务前会通过服务器将参考图上传到又拍云。
                                 </div>
                             </div>
                             <Switch checked={upyunReferenceStorage.enabled} onChange={(enabled) => setUpyunReferenceStorage((value) => ({ ...value, enabled }))} />

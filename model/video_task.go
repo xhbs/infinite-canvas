@@ -11,6 +11,7 @@ type VideoTask struct {
 	WorkflowRef                  string  `json:"workflowRef,omitempty" gorm:"type:text"`
 	Source                       string  `json:"source" gorm:"index;index:idx_video_tasks_user_source_status_created_at,priority:2"`
 	SourceID                     string  `json:"source_id" gorm:"index"`
+	ProjectID                    string  `json:"projectId" gorm:"index"`
 	UpstreamTaskID               string  `json:"upstreamTaskId" gorm:"index"`
 	UpstreamVideoID              string  `json:"upstreamVideoId" gorm:"index"`
 	Status                       string  `json:"status" gorm:"index:idx_video_tasks_status_created_at,priority:1;index:idx_video_tasks_status_completed_at,priority:1;index:idx_video_tasks_user_source_status_created_at,priority:3"`
@@ -18,6 +19,7 @@ type VideoTask struct {
 	Seconds                      string  `json:"seconds" gorm:"size:32"`
 	Size                         string  `json:"size" gorm:"size:64"`
 	VideoURL                     string  `json:"videoUrl"`
+	UpstreamVideoURL             string  `json:"upstreamVideoUrl,omitempty"`
 	Error                        string  `json:"error" gorm:"type:text"`
 	ErrorDetail                  string  `json:"errorDetail"`
 	RequestBody                  string  `json:"requestBody"`
@@ -32,4 +34,11 @@ type VideoTask struct {
 	LastPolledAt                 string  `json:"lastPolledAt" gorm:"index"`
 	EmailNotificationStatus      string  `json:"-" gorm:"index"`
 	EmailNotificationAttemptedAt string  `json:"-"`
+	NodeSyncPending              bool    `json:"-" gorm:"index"`
+	ArchiveAttempts              int     `json:"-"`
+	RequestPayload               string  `json:"-"`
+	ContentType                  string  `json:"-"`
+	StorageKey                   string  `json:"storageKey,omitempty"`
+	MimeType                     string  `json:"mimeType,omitempty"`
+	Bytes                        int64   `json:"bytes,omitempty"`
 }

@@ -4,14 +4,14 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/tigerowo/infinite-canvas/handler"
 	"github.com/tigerowo/infinite-canvas/model"
 	"github.com/tigerowo/infinite-canvas/service"
-	"github.com/gin-gonic/gin"
 )
 
 func AdminAuth(c *gin.Context) {
-	user, ok := authUser(c)
+	user, ok := jwtAuthUser(c)
 	if !ok || user.Role != model.UserRoleAdmin {
 		handler.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
 		c.Abort()
@@ -33,7 +33,7 @@ func UserAuth(c *gin.Context) {
 }
 
 func OptionalAuth(c *gin.Context) {
-	if user, ok := authUser(c); ok {
+	if user, ok := jwtAuthUser(c); ok {
 		c.Request = c.Request.WithContext(service.WithUser(c.Request.Context(), user))
 	}
 	c.Next()
@@ -44,7 +44,18 @@ func NotFoundJSON(c *gin.Context) {
 }
 
 func authUser(c *gin.Context) (model.AuthUser, bool) {
-	token := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
+	token := service.AuthTokenFromRequest(c.Request)
+	if strings.TrimSpace(token) == "" {
+		return model.AuthUser{}, false
+	}
+	if user, ok := service.CurrentAuthUser(token); ok {
+		return user, true
+	}
+	return service.CanvasAPIOperator(token)
+}
+
+func jwtAuthUser(c *gin.Context) (model.AuthUser, bool) {
+	token := service.AuthTokenFromRequest(c.Request)
 	if strings.TrimSpace(token) == "" {
 		return model.AuthUser{}, false
 	}

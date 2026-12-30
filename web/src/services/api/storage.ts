@@ -22,7 +22,7 @@ export function getStorageObjectInfo(id: string) {
 }
 
 export async function localStorageFileExists(storageKey: string) {
-    const response = await fetch(`/api/files/${encodeURIComponent(storageKey.slice("server:".length))}`);
+    const response = await fetch(`/api/files/${encodeURIComponent(storageKey.slice("server:".length))}`, { credentials: "same-origin" });
     if (response.status === 404) return false;
     const payload = await response.json() as { code: number; msg: string; data: StorageObjectInfo };
     if (!response.ok || payload.code !== 0 || !payload.data) throw new Error(payload.msg || "无法确认已上传素材，请稍后重试");
@@ -32,7 +32,7 @@ export async function localStorageFileExists(storageKey: string) {
 export async function uploadLocalStorageFile(token: string, blob: Blob) {
     const body = new FormData();
     body.append("file", blob, "media");
-    const response = await fetch("/api/v1/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body });
+    const response = await fetch("/api/v1/files", { method: "POST", credentials: "same-origin", headers: token ? { Authorization: `Bearer ${token}` } : {}, body });
     const payload = await response.json() as { code: number; msg: string; data: RegisteredStorageObject };
     if (!response.ok || payload.code !== 0 || !payload.data) throw new Error(payload.msg || "本机素材保存失败");
     return payload.data;

@@ -191,7 +191,7 @@ export const useAssetStore = create<AssetStore>()(
                 accountAssetSyncEnabled = false;
                 isHydratingAccountAssets = true;
                 const ownerId = useUserStore.getState().user?.id || "";
-                const promise: Promise<void> = (async () => {
+                const promise = Promise.resolve().then(async () => {
                     if (!useAssetStore.persist.hasHydrated()) await new Promise<void>((resolve) => {
                         const unsubscribe = useAssetStore.persist.onFinishHydration(() => { unsubscribe(); resolve(); });
                     });
@@ -216,7 +216,7 @@ export const useAssetStore = create<AssetStore>()(
                         set({ assets: remoteAssets, ownerId });
                     }
                     accountAssetSyncEnabled = syncEnabled;
-                })().finally(() => {
+                }).finally(() => {
                     if (assetHydration?.promise !== promise) return;
                     assetHydration = null;
                     isHydratingAccountAssets = false;

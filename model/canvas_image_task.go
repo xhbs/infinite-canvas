@@ -7,6 +7,7 @@ type CanvasImageTask struct {
 	Source          string   `json:"source" gorm:"index:idx_canvas_image_tasks_user_source_node,priority:2;index:idx_canvas_image_tasks_user_source_status_created_at,priority:2"`
 	SourceID        string   `json:"sourceId" gorm:"index:idx_canvas_image_tasks_user_source_node,priority:3"`
 	NodeID          string   `json:"nodeId" gorm:"index:idx_canvas_image_tasks_user_source_node,priority:4"`
+	ProjectID       string   `json:"projectId" gorm:"index"`
 	Model           string   `json:"model" gorm:"size:191"`
 	ChannelID       string   `json:"channelId" gorm:"size:191"`
 	UserChannelID   string   `json:"userChannelId" gorm:"size:191"`
@@ -20,6 +21,7 @@ type CanvasImageTask struct {
 	Endpoint        string   `json:"endpoint" gorm:"size:191"`
 	ContentType     string   `json:"contentType" gorm:"size:191"`
 	RequestBody     string   `json:"requestBody" gorm:"type:text"`
+	RequestPayload  string   `json:"-" gorm:"type:text"`
 	ResponseBody    string   `json:"responseBody"`
 	Error           string   `json:"error" gorm:"type:text"`
 	ErrorDetail     string   `json:"errorDetail" gorm:"type:text"`
@@ -34,4 +36,7 @@ type CanvasImageTask struct {
 	UpdatedAt       string   `json:"updatedAt" gorm:"size:64"`
 	StartedAt       string   `json:"startedAt" gorm:"size:64"`
 	CompletedAt     string   `json:"completedAt" gorm:"size:64;index:idx_canvas_image_tasks_status_completed_at,priority:2"`
+ NodeSyncPending bool `json:"-" gorm:"index"`
+ ArchiveAttempts int `json:"-"`
+ ParameterTranslationSnapshot string `json:"-"`
 }

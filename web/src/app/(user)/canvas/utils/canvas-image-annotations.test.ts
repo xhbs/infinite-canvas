@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deflateSync, inflateSync } from "node:zlib";
 
-import type { CanvasAnnotationDocument, CanvasDraftElement, CanvasNodeData } from "../types";
-import { annotationCompositionPlan, annotationDocumentForNode, annotationElements, createAnnotationVersion, currentAnnotationVersion, drawAnnotation, renderAnnotatedImage, type AnnotationCanvas, type AnnotationRenderRuntime } from "./canvas-image-annotations.ts";
-import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, canvasImageReferenceCandidates, setCanvasImageAnnotationReadiness } from "../../../../services/canvas-image-annotation-guard.ts";
-import { annotationLayers, createAnnotationLayerVersion } from "./canvas-image-annotations.ts";
+import { CanvasNodeType, type CanvasAnnotationDocument, type CanvasDraftElement, type CanvasNodeData } from "../types";
+import { annotationCompositionPlan, annotationDocumentForNode, annotationElements, createAnnotationVersion, currentAnnotationVersion, drawAnnotation, renderAnnotatedImage, type AnnotationCanvas, type AnnotationRenderRuntime } from "./canvas-image-annotations";
+import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady, canvasImageReferenceCandidates, setCanvasImageAnnotationReadiness } from "../../../../services/canvas-image-annotation-guard";
+import { annotationLayers, createAnnotationLayerVersion } from "./canvas-image-annotations";
 
 test("editing saved layers preserves old snapshots and hidden/reordered layers restore exactly", () => {
     let id = 0;
@@ -100,7 +100,7 @@ test("empty effective set reuses the original image and unchanged saves create n
 test("legacy blob URLs are not persisted as original-image references", () => {
     const node = {
         id: "image-node",
-        type: "image",
+        type: CanvasNodeType.Image,
         title: "图片",
         position: { x: 0, y: 0 },
         width: 80,
@@ -120,7 +120,7 @@ test("legacy blob URLs are not persisted as original-image references", () => {
 test("legacy annotations keep their old text scale and become an effective historical version", () => {
     const node = {
         id: "legacy-image",
-        type: "image",
+        type: CanvasNodeType.Image,
         title: "图片",
         position: { x: 0, y: 0 },
         width: 80,
