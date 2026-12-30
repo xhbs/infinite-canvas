@@ -32,6 +32,8 @@ type Config struct {
 	SMTPPassword        string `env:"SMTP_PASSWORD"`
 	SMTPFrom            string `env:"SMTP_FROM"`
 	SMTPTLSMode         string `env:"SMTP_TLS_MODE" envDefault:"ssl"`
+
+	ChannelAllowPrivateNetwork bool `env:"CHANNEL_ALLOW_PRIVATE_NETWORK"`
 }
 
 var Cfg Config

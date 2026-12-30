@@ -347,7 +347,7 @@ func uploadRunningHubReference(ctx context.Context, root, apiKey, raw string, ca
 		}
 		SaveUpstreamAICallLog(input, apiKey)
 	}()
-	response, err := SafeProxyHTTPClient().Do(request)
+	response, err := channelUpstreamClient().Do(request)
 	if err != nil {
 		return "", errors.New("RunningHub 素材上传接口不可达")
 	}

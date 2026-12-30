@@ -14,7 +14,8 @@ import (
 	"github.com/tigerowo/infinite-canvas/config"
 )
 
-var safeProxyHTTPClient = newSafeProxyHTTPClient()
+var safeProxyHTTPClient = newSafeProxyHTTPClient(false)
+var privateChannelHTTPClient = newSafeProxyHTTPClient(true)
 
 var (
 	imageProxyHTTPClientMu  sync.Mutex
@@ -23,6 +24,14 @@ var (
 )
 
 func SafeProxyHTTPClient() *http.Client {
+	return safeProxyHTTPClient
+}
+
+// 渠道与素材下载使用独立连接池，只有渠道可以按部署配置连接私网。
+func channelUpstreamClient() *http.Client {
+	if config.Cfg.ChannelAllowPrivateNetwork {
+		return privateChannelHTTPClient
+	}
 	return safeProxyHTTPClient
 }
 
@@ -46,10 +55,12 @@ func ImageProxyHTTPClient() (*http.Client, error) {
 	return client, nil
 }
 
-func newSafeProxyHTTPClient() *http.Client {
+func newSafeProxyHTTPClient(allowPrivate bool) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.DialContext = safeProxyDialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return safeProxyDialContext(ctx, network, address, allowPrivate)
+	}
 	return newSafeProxyHTTPClientWithTransport(transport)
 }
 
@@ -124,7 +135,7 @@ func validateSafeProxyTarget(ctx context.Context, targetURL *url.URL) error {
 	if scheme != "http" && scheme != "https" {
 		return errors.New("目标地址无效")
 	}
-	ips, err := resolveSafeProxyHost(ctx, targetURL.Hostname())
+	ips, err := resolveSafeProxyHost(ctx, targetURL.Hostname(), false)
 	if err != nil {
 		return err
 	}
@@ -134,12 +145,12 @@ func validateSafeProxyTarget(ctx context.Context, targetURL *url.URL) error {
 	return nil
 }
 
-func safeProxyDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+func safeProxyDialContext(ctx context.Context, network, address string, allowPrivate bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
 	}
-	ips, err := resolveSafeProxyHost(ctx, host)
+	ips, err := resolveSafeProxyHost(ctx, host, allowPrivate)
 	if err != nil {
 		return nil, err
 	}
@@ -162,12 +173,15 @@ func safeProxyDialContext(ctx context.Context, network, address string) (net.Con
 	return nil, fmt.Errorf("无法连接目标地址: %w", lastErr)
 }
 
-func resolveSafeProxyHost(ctx context.Context, host string) ([]net.IPAddr, error) {
+func resolveSafeProxyHost(ctx context.Context, host string, allowPrivate bool) ([]net.IPAddr, error) {
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil || len(ips) == 0 {
 		return nil, errors.New("无法解析目标地址")
 	}
 	for _, item := range ips {
+		if allowPrivate && item.IP.IsPrivate() {
+			continue
+		}
 		if isBlockedProxyIP(item.IP) {
 			return nil, errors.New("禁止访问本地或内网地址")
 		}

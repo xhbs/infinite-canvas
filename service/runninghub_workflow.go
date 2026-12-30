@@ -150,7 +150,7 @@ func runningHubRequest(ctx context.Context, endpoint string, payload any, target
 		}
 		SaveUpstreamAICallLog(*capture, secret)
 	}()
-	response, err := SafeProxyHTTPClient().Do(request)
+	response, err := channelUpstreamClient().Do(request)
 	if err != nil {
 		return errors.New("上游接口无响应或不可达")
 	}

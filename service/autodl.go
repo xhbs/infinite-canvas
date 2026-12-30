@@ -146,7 +146,7 @@ func readAutoDLMetadata(baseURL string, path string, body []byte) (json.RawMessa
 		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := SafeProxyHTTPClient().Do(request)
+	response, err := channelUpstreamClient().Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("AutoDL 工作流读取失败：%w", err)
 	}

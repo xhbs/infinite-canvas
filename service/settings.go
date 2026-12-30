@@ -369,7 +369,7 @@ func HTTPClientForChannel(channel model.ModelChannel) *http.Client {
 	}
 	client := &http.Client{Timeout: time.Duration(timeout) * time.Second}
 	if channel.Personal {
-		client.Transport = SafeProxyHTTPClient().Transport
+		client.Transport = channelUpstreamClient().Transport
 		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 				return errors.New("渠道请求不能跨站重定向")
