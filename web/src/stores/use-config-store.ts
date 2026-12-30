@@ -5,6 +5,8 @@ import { create } from "zustand";
 
 import { isWorkflowProtocol, type ModelChannelProtocol } from "@/lib/model-channel";
 import type { WorkflowRef, WorkflowSummary } from "@/lib/workflow-channel";
+import { fetchAccountChannels, type AccountChannels } from "@/services/api/channels";
+import { useUserStore } from "@/stores/use-user-store";
 import { apiGet } from "@/services/api/request";
 import type { AdminPublicSettings } from "@/services/api/admin";
 
@@ -76,7 +78,7 @@ export type AiConfig = {
         workflow: string;
         workflowAgent: string;
     };
-    publicChannels: Array<{ id?: string; protocol?: ModelChannelProtocol; name?: string; models: string[]; modelCapabilities?: ModelCapabilities; parameterTranslationModels?: string[]; workflows?: WorkflowSummary[]; weight?: number; timeout?: number; enabled?: boolean; provider?: string }>;
+    publicChannels: Array<{ scope?: WorkflowRef["scope"]; id?: string; protocol?: ModelChannelProtocol; name?: string; models: string[]; modelCapabilities?: ModelCapabilities; parameterTranslationModels?: string[]; workflows?: WorkflowSummary[]; weight?: number; timeout?: number; enabled?: boolean; provider?: string }>;
     syncStorageConfig: boolean;
     syncWebDAVStorageConfig: boolean;
     activeChannelId: string;
@@ -161,6 +163,11 @@ export const defaultConfig: AiConfig = {
 
 type ConfigStore = {
     config: AiConfig;
+    accountChannels: AccountChannels | null;
+    loadingChannels: boolean;
+    savingChannel: boolean;
+    refreshChannels: () => Promise<void>;
+    changeChannel: (token: string, request: () => Promise<AccountChannels>) => Promise<boolean>;
     publicSettings: AdminPublicSettings | null;
     isPublicSettingsLoading: boolean;
     isConfigOpen: boolean;
@@ -354,9 +361,45 @@ function isAiConfigReady(config: AiConfig, model: string) {
     return config.models.includes(model);
 }
 
+let channelRevision = 0;
+
 export const useConfigStore = create<ConfigStore>()((set, get) => ({
     config: defaultConfig,
     publicSettings: null,
+    accountChannels: null,
+    loadingChannels: false,
+    savingChannel: false,
+    refreshChannels: async () => {
+        const { token, user } = useUserStore.getState();
+        if (!user || get().savingChannel) return;
+        const revision = ++channelRevision;
+        set({ loadingChannels: true });
+        try {
+            const accountChannels = await fetchAccountChannels(token);
+            if (revision === channelRevision) set({ accountChannels });
+        } catch (error) {
+            if (revision === channelRevision) throw error;
+        } finally {
+            if (revision === channelRevision) set({ loadingChannels: false });
+        }
+    },
+    changeChannel: async (token, request) => {
+        if (!useUserStore.getState().user || token !== useUserStore.getState().token || get().savingChannel) return false;
+        // 写入响应携带完整目录，之前发出的读取结果随即失效。
+        const revision = ++channelRevision;
+        set({ savingChannel: true, loadingChannels: false });
+        try {
+            const accountChannels = await request();
+            if (revision !== channelRevision) return false;
+            set({ accountChannels });
+            return true;
+        } catch (error) {
+            if (revision !== channelRevision) return false;
+            throw error;
+        } finally {
+            if (revision === channelRevision) set({ savingChannel: false });
+        }
+    },
     isPublicSettingsLoading: false,
     isConfigOpen: false,
     shouldPromptContinue: false,
@@ -382,13 +425,24 @@ export const useConfigStore = create<ConfigStore>()((set, get) => ({
     clearPromptContinue: () => set({ shouldPromptContinue: false }),
 }));
 
+useUserStore.subscribe((session, previous) => {
+    if (session.token === previous.token && session.user?.id === previous.user?.id) return;
+    ++channelRevision;
+    useConfigStore.setState({ accountChannels: null, loadingChannels: false, savingChannel: false, config: defaultConfig });
+});
+
 function normalizeModelList(models: string[]) {
     return Array.from(new Set((models || []).map((model) => model.trim()).filter(Boolean)));
 }
 
+export function useModelDirectory() {
+    const signedIn = useUserStore((state) => Boolean(state.user));
+    return useConfigStore((state) => signedIn ? state.accountChannels?.modelChannel : state.publicSettings?.modelChannel) ?? null;
+}
+
 export function useEffectiveConfig() {
     const config = useConfigStore((state) => state.config);
-    const modelChannel = useConfigStore((state) => state.publicSettings?.modelChannel || null);
+    const modelChannel = useModelDirectory();
     return useMemo(() => resolveEffectiveConfig(config, modelChannel), [config, modelChannel]);
 }
 

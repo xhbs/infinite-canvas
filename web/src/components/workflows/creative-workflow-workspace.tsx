@@ -1671,7 +1671,7 @@ function describeModelSelection(config: AiConfig, modelName: string, channelId: 
         config.publicChannels.find((item) => item.models?.includes(selectedModel)) ||
         config.publicChannels.find((item) => item.id === channelId) ||
         config.publicChannels[0];
-    return { channelName: channel?.name || "云端渠道", modelName: selectedModel };
+    return { channelName: channel?.name || "模型渠道", modelName: selectedModel };
 }
 
 function createVariable(key = "", label = "", type: WorkflowVariableType = "text"): WorkflowVariable {

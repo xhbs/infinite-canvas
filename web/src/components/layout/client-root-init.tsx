@@ -1,13 +1,13 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { App } from "antd";
 
 import { fetchUserConfig } from "@/services/api/user-config";
 import { STORAGE_SYNC_FAILED_EVENT, defaultUserStorageProvider, defaultUserWebDAVStorageProvider, saveUserStorageProvider, saveUserWebDAVStorageProvider } from "@/services/image-storage";
-import { defaultConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
@@ -19,7 +19,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     const loadPublicSettings = useConfigStore((state) => state.loadPublicSettings);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isLoginPage = pathname === "/login" || pathname === "/admin/login";
-    const accountSessionRef = useRef({ token, userId: user?.id || "" });
+    const refreshChannels = useConfigStore((state) => state.refreshChannels);
 
     useEffect(() => {
         const onSyncFailed = (event: Event) => {
@@ -38,20 +38,20 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         if (!isLoginPage) void hydrateUser();
     }, [hydrateUser, isLoginPage]);
 
-	useLayoutEffect(() => {
-		const previous = accountSessionRef.current;
-		const userId = user?.id || "";
-		if ((previous.token && !token) || (previous.userId && previous.userId !== userId)) {
-			useConfigStore.setState({ config: defaultConfig });
-		}
-		accountSessionRef.current = { token, userId };
-	}, [token, user?.id]);
+    useEffect(() => {
+        if (user?.id) void refreshChannels().catch(() => message.error("读取账号渠道失败"));
+    }, [token, user?.id, refreshChannels, message]);
 
 	useEffect(() => {
         if (!user?.id) return;
+        if (useConfigStore.getState().isConfigOpen) return;
         const accountToken = token;
         const accountId = user.id;
         let canceled = false;
+        // 弹窗会重新读取偏好，打开后即使很快关闭，也丢弃登录时的旧请求。
+        const unsubscribe = useConfigStore.subscribe((state) => {
+            if (state.isConfigOpen) canceled = true;
+        });
 		void fetchUserConfig(accountToken)
 			.then((payload) => {
 				if (canceled || useUserStore.getState().token !== accountToken || useUserStore.getState().user?.id !== accountId) return;
@@ -78,6 +78,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
             .catch(() => {});
         return () => {
             canceled = true;
+            unsubscribe();
         };
     }, [token, updateConfig, user?.id]);
 

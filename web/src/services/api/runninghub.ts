@@ -3,6 +3,7 @@ import type { AdminModelChannel } from "@/services/api/admin";
 import { apiPost } from "@/services/api/request";
 
 export type RunningHubInspectInput = {
+    channelId?: string;
     baseUrl: string;
     apiKey: string;
     kind: WorkflowKind;
@@ -11,6 +12,8 @@ export type RunningHubInspectInput = {
     capability: WorkflowCapability;
 };
 
-export function inspectRunningHub(token: string, input: RunningHubInspectInput, admin: { index?: number; channel: AdminModelChannel }) {
-    return apiPost<WorkflowEntry>("/api/admin/workflow-providers/runninghub/inspect", { ...admin, input }, token);
+export function inspectRunningHub(token: string, input: RunningHubInspectInput, admin?: { index?: number; channel: AdminModelChannel }) {
+    return admin
+        ? apiPost<WorkflowEntry>("/api/admin/workflow-providers/runninghub/inspect", { ...admin, input }, token)
+        : apiPost<WorkflowEntry>("/api/v1/workflow-providers/runninghub/inspect", input, token);
 }

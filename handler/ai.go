@@ -31,7 +31,10 @@ func selectAIRequestChannel(r *http.Request, user model.AuthUser, modelName stri
 		channel, err := service.SelectUserLocalModelChannelForModel(user.ID, modelName, userChannelID)
 		return channel, userChannelID, err
 	}
-	channel, err := service.SelectModelChannelForModel(modelName, channelID, publicOnly)
+	channel, personal, err := service.SelectAccountModelChannel(user.ID, modelName, strings.TrimSpace(channelID), publicOnly)
+	if personal {
+		return channel, channel.ID, err
+	}
 	return channel, "", err
 }
 

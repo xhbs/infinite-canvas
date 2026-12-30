@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/tigerowo/infinite-canvas/service"
 )
 
 // Literal fixtures were derived from HEAD before introducing the registry.
@@ -241,7 +243,13 @@ func protocolMockHTTP(t *testing.T, transport protocolTransport) {
 	t.Helper()
 	previous := http.DefaultTransport
 	http.DefaultTransport = transport
-	t.Cleanup(func() { http.DefaultTransport = previous })
+	safe := service.SafeProxyHTTPClient()
+	previousSafe := safe.Transport
+	safe.Transport = transport
+	t.Cleanup(func() {
+		safe.Transport = previousSafe
+		http.DefaultTransport = previous
+	})
 }
 
 type protocolResponseBody struct {

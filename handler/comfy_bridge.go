@@ -11,9 +11,24 @@ import (
 	"github.com/tigerowo/infinite-canvas/service"
 )
 
+func UserComfyBridges(w http.ResponseWriter, r *http.Request) {
+	manageComfyBridges(w, r, "personal", "")
+}
 func AdminComfyBridges(w http.ResponseWriter, r *http.Request) {
+	manageComfyBridges(w, r, "system", "system")
+}
+
+func manageComfyBridges(w http.ResponseWriter, r *http.Request, scope, ownerID string) {
+	if scope == "personal" {
+		user, ok := service.UserFromContext(r.Context())
+		if !ok {
+			FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+			return
+		}
+		ownerID = user.ID
+	}
 	if r.Method == http.MethodGet {
-		items, err := service.ListComfyBridges("system", "system")
+		items, err := service.ListComfyBridges(scope, ownerID)
 		if err != nil {
 			FailError(w, err)
 			return
@@ -28,7 +43,7 @@ func AdminComfyBridges(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "Bridge 注册参数无效")
 		return
 	}
-	item, err := service.RegisterComfyBridge("system", "system", input.Name)
+	item, err := service.RegisterComfyBridge(scope, ownerID, input.Name)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -36,13 +51,33 @@ func AdminComfyBridges(w http.ResponseWriter, r *http.Request) {
 	OK(w, item)
 }
 
+func UserDeleteComfyBridge(w http.ResponseWriter, r *http.Request, id string) {
+	deleteComfyBridge(w, r, "personal", "", id)
+}
+func AdminDeleteComfyBridge(w http.ResponseWriter, r *http.Request, id string) {
+	deleteComfyBridge(w, r, "system", "system", id)
+}
+
+func UserComfyBridgeInspect(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	inspectComfyBridge(w, r, "personal", user.ID)
+}
+
 func AdminComfyBridgeInspect(w http.ResponseWriter, r *http.Request) {
+	inspectComfyBridge(w, r, "system", "system")
+}
+
+func inspectComfyBridge(w http.ResponseWriter, r *http.Request, scope, ownerID string) {
 	var input service.ComfyBridgeInspectInput
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<20)).Decode(&input); err != nil {
 		Fail(w, "Bridge 工作流检查参数无效")
 		return
 	}
-	result, err := service.InspectComfyBridge(r.Context(), "system", "system", input)
+	result, err := service.InspectComfyBridge(r.Context(), scope, ownerID, input)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -50,8 +85,16 @@ func AdminComfyBridgeInspect(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
-func AdminDeleteComfyBridge(w http.ResponseWriter, r *http.Request, id string) {
-	if err := service.DeleteComfyBridge("system", "system", id); err != nil {
+func deleteComfyBridge(w http.ResponseWriter, r *http.Request, scope, ownerID, id string) {
+	if scope == "personal" {
+		user, ok := service.UserFromContext(r.Context())
+		if !ok {
+			FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+			return
+		}
+		ownerID = user.ID
+	}
+	if err := service.DeleteComfyBridge(scope, ownerID, id); err != nil {
 		FailError(w, err)
 		return
 	}

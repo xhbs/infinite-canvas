@@ -3,7 +3,7 @@
 import { ReloadOutlined } from "@ant-design/icons";
 import { App, Button, Checkbox, Flex, Input, Modal, Segmented, Space, Tabs, Typography } from "antd";
 import dynamic from "next/dynamic";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
 import { modelMatchesCapability, type ModelCapabilities, type ModelCapability } from "@/stores/use-config-store";
 
@@ -17,7 +17,7 @@ const capabilityOptions: Array<{ label: string; value: ModelCapability }> = [
 ];
 
 type ChannelModelSelectorModalProps = {
-    token: string;
+    token?: string;
     channel?: { name?: string; protocol?: string; baseUrl?: string; modelCapabilities?: ModelCapabilities };
     parameterTranslation?: string;
     models: string[];
@@ -31,6 +31,11 @@ type ChannelModelSelectorModalProps = {
 
 export function ChannelModelSelectorModal({ token, channel, parameterTranslation, models, disabledModels: initialDisabledModels = [], sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
     const { message } = App.useApp();
+    const active = useRef(true);
+    useEffect(() => {
+        active.current = true;
+        return () => { active.current = false; };
+    }, []);
     const modelLabel = useAutoDLWorkflowNames(channel ? [channel] : [], token);
     const [source, setSource] = useState(() => uniqueModels(sourceModels));
     const [disabledModels, setDisabledModels] = useState(() => uniqueModels(initialDisabledModels));
@@ -58,7 +63,7 @@ export function ChannelModelSelectorModal({ token, channel, parameterTranslation
         setFetching(true);
         try {
             const fetchedModels = await onFetchModels();
-            if (fetchedModels === undefined) return;
+            if (!active.current || fetchedModels === undefined) return;
             onModelsFetched?.(fetchedModels);
             if (!fetchedModels.length) {
                 message.warning("上游未返回模型列表，请手动输入模型名称");
@@ -74,7 +79,7 @@ export function ChannelModelSelectorModal({ token, channel, parameterTranslation
             setActiveTab("new");
             message.success(`已获取 ${fetchedModels.length} 个模型，请选择后确认`);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "读取模型失败");
+            if (active.current) message.error(error instanceof Error ? error.message : "读取模型失败");
         } finally {
             setFetching(false);
         }
@@ -136,14 +141,14 @@ export function ChannelModelSelectorModal({ token, channel, parameterTranslation
             footer={
                 <Space>
                     <Button onClick={onCancel}>取消</Button>
-                    <Button type="primary" loading={saving} onClick={() => void confirm()}>
+                    <Button type="primary" loading={saving} disabled={fetching} onClick={() => void confirm()}>
                         确定
                     </Button>
                 </Space>
             }
             destroyOnHidden
         >
-            <Flex vertical gap={14}>
+            <Flex vertical gap={14} inert={fetching}>
                 <Flex gap={12} wrap>
                     <Input.Search placeholder="搜索模型" allowClear value={keyword} onChange={(event) => setKeyword(event.target.value)} style={{ flex: "1 1 260px" }} />
                     <Space.Compact style={{ flex: "1 1 320px" }}>

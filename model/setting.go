@@ -17,6 +17,7 @@ const (
 
 // ModelChannel 模型渠道配置。
 type ModelChannel struct {
+	Personal       bool            `json:"-"`
 	ID             string          `json:"id"`
 	Protocol       string          `json:"protocol"`
 	Name           string          `json:"name"`
@@ -118,6 +119,7 @@ type SystemPromptSetting struct {
 }
 
 type PublicModelChannelInfo struct {
+	Scope                      string            `json:"scope,omitempty"`
 	ParameterTranslationModels []string          `json:"parameterTranslationModels,omitempty"`
 	ID                         string            `json:"id"`
 	Provider                   string            `json:"provider,omitempty"`

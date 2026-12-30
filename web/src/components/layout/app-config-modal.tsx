@@ -1,10 +1,11 @@
 "use client";
 
 import { App, Button, Form, Input, Modal, Radio, Select, Switch } from "antd";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { GrokTtsVoiceSelect } from "@/components/grok-tts-voice-select";
 import { MiniMaxTtsVoiceSelect } from "@/components/minimax-tts-voice-select";
+import { AccountChannels } from "@/components/layout/account-channels";
 import { ModelPicker } from "@/components/model-picker";
 import { fetchUserConfig, measureUserStorageProvider, syncUserModelConfig, syncUserStorageProvider } from "@/services/api/user-config";
 import { clearStorageConfigCache as clearFileStorageCache } from "@/services/file-storage";
@@ -39,7 +40,8 @@ const modelGroups: ModelGroup[] = [
 export function AppConfigModal() {
     const { message } = App.useApp();
     const [savingConfig, setSavingConfig] = useState(false);
-    const accountConfigRef = useRef(false);
+    const [preferencesStatus, setPreferencesStatus] = useState<"loading" | "ready" | "failed">("loading");
+    const preferencesReady = preferencesStatus === "ready";
     const [remoteStorageSyncEnabled, setRemoteStorageSyncEnabled] = useState(false);
     const [remoteWebDAVStorageSyncEnabled, setRemoteWebDAVStorageSyncEnabled] = useState(false);
     const [allowUserStorageProvider, setAllowUserStorageProvider] = useState(false);
@@ -59,6 +61,7 @@ export function AppConfigModal() {
     const user = useUserStore((state) => state.user);
     const modelConfig = useEffectiveConfig();
     const loadPublicSettings = useConfigStore((state) => state.loadPublicSettings);
+    const refreshChannels = useConfigStore((state) => state.refreshChannels);
     const canUseUserStorageProvider = allowUserStorageProvider;
     const glmTts = isGlmTtsModel(config.audioModel);
     const audioConfig = { ...modelConfig, model: config.audioModel, audioModel: config.audioModel, activeChannelId: modelConfig.audioChannelId || modelConfig.activeChannelId };
@@ -69,7 +72,7 @@ export function AppConfigModal() {
     useEffect(() => {
         setUserStorage(loadUserS3StorageProvider() || defaultUserStorageProvider());
         setUserWebDAVStorage(loadUserWebDAVStorageProvider() || defaultUserWebDAVStorageProvider());
-        accountConfigRef.current = false;
+        setPreferencesStatus("loading");
         if (!isConfigOpen || !user?.id) return;
         const accountToken = token;
         const accountId = user.id;
@@ -83,7 +86,7 @@ export function AppConfigModal() {
                 setRemoteStorageSyncEnabled(syncS3);
                 setRemoteWebDAVStorageSyncEnabled(syncWebDAV);
                 Object.entries(remoteConfig || {}).forEach(([key, value]) => updateConfig(key as keyof AiConfig, value as never));
-                accountConfigRef.current = true;
+                setPreferencesStatus("ready");
                 updateConfig("syncStorageConfig", syncS3);
                 updateConfig("syncWebDAVStorageConfig", syncWebDAV);
                 if (syncS3 && payload.storageProvider?.s3) {
@@ -97,7 +100,9 @@ export function AppConfigModal() {
                     saveUserWebDAVStorageProvider(next);
                 }
             })
-            .catch(() => { });
+            .catch(() => {
+                if (!canceled) setPreferencesStatus("failed");
+            });
         return () => {
             canceled = true;
         };
@@ -105,6 +110,7 @@ export function AppConfigModal() {
 
     useEffect(() => {
         if (!isConfigOpen) return;
+        void refreshChannels().catch(() => message.error("读取账号渠道失败"));
         void loadPublicSettings().catch(() => message.error("读取模型目录失败"));
         let canceled = false;
         void loadStorageConfig()
@@ -117,7 +123,7 @@ export function AppConfigModal() {
         return () => {
             canceled = true;
         };
-    }, [isConfigOpen, loadPublicSettings, message]);
+    }, [isConfigOpen, loadPublicSettings, refreshChannels, message]);
 
     const finishConfig = async () => {
         if (!user) { message.warning("请先登录后再保存配置"); return; }
@@ -125,7 +131,7 @@ export function AppConfigModal() {
 			message.error("S3/R2 与 WebDAV 不能同时启用");
 			return;
 		}
-		if (!accountConfigRef.current) {
+		if (!preferencesReady) {
 			message.warning("账号配置仍在加载，请稍后再保存");
 			return;
 		}
@@ -137,12 +143,14 @@ export function AppConfigModal() {
         setSavingConfig(true);
 		try {
             await syncUserModelConfig(token, config);
+            if (useUserStore.getState().token !== token) return;
             const providers = {
                 ...(config.syncStorageConfig || remoteStorageSyncEnabled ? { s3: config.syncStorageConfig ? userStorage : { ...userStorage, enabled: false, endpoint: "", bucket: "", accessKeyId: "", secretAccessKey: "" } } : {}),
                 ...(config.syncWebDAVStorageConfig || remoteWebDAVStorageSyncEnabled ? { webdav: config.syncWebDAVStorageConfig ? userWebDAVStorage : { ...userWebDAVStorage, enabled: false, endpoint: "", username: "", password: "" } } : {}),
             };
             if (canUseUserStorageProvider && Object.keys(providers).length) {
                 await syncUserStorageProvider(token, providers);
+                if (useUserStore.getState().token !== token) return;
                 setRemoteStorageSyncEnabled(config.syncStorageConfig);
                 setRemoteWebDAVStorageSyncEnabled(config.syncWebDAVStorageConfig);
             }
@@ -196,22 +204,24 @@ export function AppConfigModal() {
             title={
                 <div>
                     <div className="text-lg font-semibold">配置与用户偏好</div>
-                    <div className="mt-1 text-xs font-normal text-[var(--muted-foreground)]">默认模型和画布行为</div>
+                    <div className="mt-1 text-xs font-normal text-[var(--muted-foreground)]">渠道、默认模型和画布行为</div>
                 </div>
             }
+            destroyOnHidden
             open={isConfigOpen}
             width={960}
             centered
             onCancel={() => setConfigDialogOpen(false)}
             styles={{ body: { maxHeight: "72vh", overflowY: "auto", paddingRight: 18 } }}
             footer={
-                <Button type="primary" loading={savingConfig} onClick={() => void finishConfig()}>
+                <Button type="primary" loading={savingConfig} disabled={Boolean(user) && !preferencesReady} onClick={() => void finishConfig()}>
                     完成
                 </Button>
             }
         >
             <div className="pt-1">
-                <Form layout="vertical" requiredMark={false}>
+                {isConfigOpen && user ? <AccountChannels key={user.id} token={token} /> : <p>登录后可管理个人渠道</p>}
+                {user && !preferencesReady ? <p>{preferencesStatus === "failed" ? "读取账号偏好失败，请重新打开配置" : "正在读取账号偏好…"}</p> : <Form layout="vertical" requiredMark={false}>
                     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                         {modelGroups.map((group) => (
                             <Form.Item key={group.modelKey} label={group.defaultLabel} className="mb-4">
@@ -382,7 +392,7 @@ export function AppConfigModal() {
                             <Input.TextArea rows={2} value={config.audioInstructions} placeholder="例如：自然、温暖、适合旁白。" onChange={(event) => updateConfig("audioInstructions", event.target.value)} />
                         </Form.Item>
                     ) : null}
-                </Form>
+                </Form>}
             </div>
             </Modal>
         </>

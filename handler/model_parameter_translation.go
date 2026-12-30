@@ -138,7 +138,10 @@ func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body
 	if len(result.URLs) > 0 {
 		videoURL = result.URLs[0]
 	}
-	userChannelID := r.Header.Get(userModelChannelHeader)
+	userChannelID := ""
+	if channel.Personal {
+		userChannelID = channel.ID
+	}
 	seconds, size := "", ""
 	if value, ok := input.Variables["seconds"]; ok {
 		seconds = fmt.Sprint(value)

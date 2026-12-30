@@ -12,9 +12,11 @@ import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
+import { useUserStore } from "@/stores/use-user-store";
 
 export function AppTopNav() {
     const pathname = usePathname();
+    const userId = useUserStore((state) => state.user?.id);
     const reducedMotion = useReducedMotion();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
@@ -91,7 +93,7 @@ export function AppTopNav() {
             ) : null}
 
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
-            <AppConfigModal />
+            <AppConfigModal key={userId} />
         </>
     );
 }

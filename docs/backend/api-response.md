@@ -45,9 +45,15 @@ description: 业务接口统一响应结构与前端处理约定
 - 查询返回 `{ code: 0, data: { items: [...], total: 0 }, msg: "ok" }`。每条记录包含 `nodeId`、`taskId`、`stage`、`endpoint`、`method`、`model`、`channelName`、`status`、`failed`、`startedAt`、`completedAt`、`failedAt`、`durationMs`、`requestBody`、`responseBody`、`error` 等字段，按记录时间倒序排列。
 - 上报请求体上限为 2 MiB；解析或服务器写入失败返回非零业务 `code`。日志上报失败不改变生成结果。图片、视频生成和轮询日志不受“其他直连日志上报”开关控制。
 
+## 账号渠道
+
+- 登录后调用 `GET /api/v1/channels`，返回当前账号可编辑的 `channels` 和可用目录 `modelChannel`。密钥留在服务器，客户端只收到空值。
+- `POST /api/v1/channels` 提交 `{ channel }`，新增时 ID 留空，编辑时携带原 ID，同地址同协议下密钥留空表示沿用。调用 `DELETE /api/v1/channels/:id` 删除指定渠道。保存和删除成功都返回最新列表和可用目录。
+- `POST /api/v1/channels/models` 使用相同的渠道参数，由服务器拉取模型。生成请求通过 `X-Model-Channel-ID` 指定所选渠道，工作流按所选条目的归属和 ID 提交。
+
 ## AutoDL 渠道
 
-- 管理员通过 `POST /api/admin/settings/autodl/workflows` 使用 `{ baseUrl }` 拉取工作流列表。普通账号通过 `POST /api/ai/autodl/workflows` 使用 `{ channelId, workflowId? }` 查询开放渠道中的工作流。不带工作流 ID 返回列表，带 ID 返回详情。元数据包含 `uuid`、`name`、`kind` 和详情的 `input_rules`，不返回上游内部节点映射。
+- 管理员通过 `POST /api/admin/settings/autodl/workflows` 使用 `{ baseUrl }` 拉取工作流列表。普通账号通过 `POST /api/ai/autodl/workflows` 使用 `{ channelId, workflowId? }` 查询可用渠道中的工作流。不带工作流 ID 返回列表，带 ID 返回详情。元数据包含 `uuid`、`name`、`kind` 和详情的 `input_rules`，不返回上游内部节点映射。
 - AutoDL 视频继续使用现有 `/api/v1/videos` 创建、查询及任务响应结构。
 - `/api/v1/audio/speech` 是 AI 协议代理入口。AutoDL 成功时返回 `{ provider: "autodl", audio_url, mime_type }`；MiniMax 和 TokenDance MiniMax 成功时解码上游 hex，并返回所选格式的音频二进制；失败仍使用现有 `Fail` 业务结构。其他语音协议的响应保持原样。
 - 现有 `/api/v1/canvas/audio-tasks` 消费 AutoDL 的上游音频 URL，返回既有任务结构，不新增结果下载或转存。
@@ -55,6 +61,6 @@ description: 业务接口统一响应结构与前端处理约定
 ## 渠道自定传参转译
 
 - 沿用 `/api/v1/images/generations`、`/api/v1/images/edits`、`/api/v1/audio/speech`、`/api/v1/videos` 及现有画布任务入口。命中自定义的账号请求携带 `{ model, n, _parameterTranslation: { kind, variables } }`；视频另携带面板 `seconds`，沿用现有按秒费用计算。`kind` 为 `image`、`video`、`audio`。
-- `_parameterTranslation` 是系统内部负载。后端从管理员保存的选中渠道读取原文，转译后只向供应商发送配置里的方法、地址、请求头、查询参数和请求体。
+- `_parameterTranslation` 是系统内部负载。后端从选中的账号或系统渠道读取原文，转译后只向供应商发送配置里的方法、地址、请求头、查询参数和请求体。
 - 图片 JSON 结果归一为 `{ data: [{ url }] }`；音频 URL 归一为 `{ provider: "parameter-translation", audio_url }`。配置直接返回文件时沿用二进制响应及 MIME。失败仍用现有 `Fail` 业务结构。
 - 视频沿用现有任务响应，增加 `parameter_translation: true` 标记；私有查询快照和公共渠道脚本不随响应返回。创建、查询、完成和失败均进入现有任务管理，失败不重发默认请求。

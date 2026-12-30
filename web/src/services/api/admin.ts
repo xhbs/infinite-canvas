@@ -225,6 +225,7 @@ export type AdminModelCost = {
 };
 
 export type AdminPublicModelChannelInfo = {
+    scope?: "personal" | "system";
 	parameterTranslationModels?: string[];
     id: string;
     protocol: AdminModelChannel["protocol"];

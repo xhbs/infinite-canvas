@@ -147,7 +147,7 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 
 `storage_provider.s3` 保存 Endpoint、Region、Bucket、Access Key、Secret、公开域名和路径前缀；`storage_provider.webdav` 保存 WebDAV 地址、远程目录、用户名和密码/应用密码。自动同步开关不重复写入 Provider；后端下载和删除旧媒体时仍会读取已保存但已停用的 Provider。
 
-旧版 `model_config` 中的个人渠道字段仅供服务器处理历史任务，普通用户偏好接口不读写这些字段。
+账号的模型和工作流渠道保存在 `model_config.localChannels`，包含上游凭据、已选模型、工作流和转译规则。渠道与偏好分别通过专用接口在事务中更新。旧版分开保存的工作流和转译在读取时按渠道 ID 关联，首次编辑后合并保存。
 
 ### storage_objects
 
@@ -376,7 +376,7 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 
 ### comfy_bridges
 
-ComfyUI Bridge 设备表。每台可访问一处 ComfyUI 的独立程序注册一条设备；新工作流配置保存在系统设置中。管理员注册的设备使用 `system` 归属，旧设备字段仍可用于已有请求。
+ComfyUI Bridge 设备表。每台可访问一处 ComfyUI 的独立程序注册一条设备；账号设备使用 `personal` 和当前用户 ID，管理员配置的系统设备使用 `system`。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |

@@ -153,7 +153,7 @@ export default function AdminSettingsPage() {
                 public: JSON.stringify(merged.public, null, 2),
                 private: JSON.stringify(merged.private, null, 2),
             });
-            await useConfigStore.getState().loadPublicSettings().catch(() => undefined);
+            await Promise.all([useConfigStore.getState().loadPublicSettings(), useConfigStore.getState().refreshChannels()]).catch(() => undefined);
             message.success("已保存");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存失败");
@@ -329,7 +329,7 @@ export default function AdminSettingsPage() {
             public: JSON.stringify(merged.public, null, 2),
             private: JSON.stringify(merged.private, null, 2),
         });
-        await useConfigStore.getState().loadPublicSettings().catch(() => undefined);
+        await Promise.all([useConfigStore.getState().loadPublicSettings(), useConfigStore.getState().refreshChannels()]).catch(() => undefined);
         message.success("已保存");
     }
 

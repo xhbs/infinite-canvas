@@ -64,7 +64,7 @@ description: settings 表中 public 和 private 配置结构说明
 | `resolution` | string | 可选，视频分辨率；同一模型可配置多条分辨率覆盖单价，未匹配时使用该模型未设置分辨率的默认单价 |
 | `credits` | number | 图片每张、视频每秒、文本和音频每次调用预扣的算力点，最多保留两位小数 |
 
-网页从 `GET /api/settings` 读取开放的模型和工作流目录，登录后通过 `/api/v1/*` 提交生成并读取状态和结果。后端按模型名称和可选的 `X-Model-Channel-ID` 选择已公开的渠道，并负责上游请求和任务轮询。
+网页通过 `GET /api/settings` 读取公开设置，登录后通过 `GET /api/v1/channels` 读取本账号可编辑的渠道及有效模型目录。后端校验 `X-Model-Channel-ID` 对应的渠道归属和模型可用性，并负责上游请求和任务轮询。
 
 `auth` 字段：
 
@@ -115,7 +115,7 @@ description: settings 表中 public 和 private 配置结构说明
 | `enabled` | boolean | 是否启用 |
 | `remark` | string | 备注 |
 
-管理后台统一保存模型和工作流渠道。TokenDance 密钥由管理员填写。普通模型渠道需启用并配置上游地址和密钥，且模型需在该渠道启用。
+管理员在后台保存系统渠道。用户在画布内单独管理自己的渠道。普通模型渠道需启用并配置上游地址和密钥，且模型需在该渠道启用。
 
 公开目录提供渠道标识、名称、协议、可用模型及分类，以及可用工作流的摘要。`parameterTranslationModels` 仅列出已配置转译且已公开的模型。上游地址、密钥、完整工作流和转译原文均属于私有设置。
 

@@ -27,7 +27,7 @@ func PublicSettings() (model.PublicSetting, error) {
 	settings = normalizeSettings(settings)
 	public := &settings.Public.ModelChannel
 	channels := settings.Private.Channels
-	public.Channels = publicChannelInfos(channels, public.AvailableModels, public.AvailableWorkflows)
+	public.Channels = channelInfos(channels, public.AvailableModels, public.AvailableWorkflows, "system", "system")
 	models := enabledChannelModels(channels)
 	if len(public.AvailableModels) > 0 {
 		models = filterEnabledModels(public.AvailableModels, models)
@@ -344,6 +344,10 @@ func SelectModelChannelForModel(modelName string, channelID string, publicOnly b
 		}
 		return model.ModelChannel{}, errors.New("指定模型渠道不可用")
 	}
+	return weightedModelChannel(channels), nil
+}
+
+func weightedModelChannel(channels []model.ModelChannel) model.ModelChannel {
 	total := 0
 	for _, channel := range channels {
 		total += channel.Weight
@@ -352,10 +356,10 @@ func SelectModelChannelForModel(modelName string, channelID string, publicOnly b
 	for _, channel := range channels {
 		hit -= channel.Weight
 		if hit < 0 {
-			return channel, nil
+			return channel
 		}
 	}
-	return channels[0], nil
+	return channels[0]
 }
 
 func HTTPClientForChannel(channel model.ModelChannel) *http.Client {
@@ -363,7 +367,26 @@ func HTTPClientForChannel(channel model.ModelChannel) *http.Client {
 	if timeout <= 0 {
 		timeout = 600
 	}
-	return &http.Client{Timeout: time.Duration(timeout) * time.Second}
+	client := &http.Client{Timeout: time.Duration(timeout) * time.Second}
+	if channel.Personal {
+		client.Transport = SafeProxyHTTPClient().Transport
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				return errors.New("渠道请求不能跨站重定向")
+			}
+			return SafeProxyHTTPClient().CheckRedirect(req, via)
+		}
+	}
+	return client
+}
+
+func channelDiscoveryClient(channel model.ModelChannel) *http.Client {
+	if !channel.Personal {
+		return adminModelHTTPClient
+	}
+	client := HTTPClientForChannel(channel)
+	client.Timeout = adminModelHTTPClient.Timeout
+	return client
 }
 
 func BuildModelChannelURL(channel model.ModelChannel, path string) string {
@@ -558,12 +581,12 @@ func fetchOpenAIAdminChannelModels(channel model.ModelChannel) ([]string, error)
 		return nil, err
 	}
 	SetModelChannelAuthHeader(request, channel)
-	response, err := adminModelHTTPClient.Do(request)
+	response, err := channelDiscoveryClient(channel).Do(request)
 	if err != nil {
 		return nil, safeMessageError{message: "读取模型失败：上游接口无响应或网络不可达"}
 	}
 	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 16<<20))
 	if response.StatusCode >= http.StatusBadRequest {
 		if response.StatusCode == http.StatusNotFound && isArkAgentPlanChannel(channel) {
 			return nil, safeMessageError{message: "火山方舟 Agent Plan 未提供 OpenAI /models 模型列表接口，请手动填写模型名称，例如 doubao-seedance-2.0。"}
@@ -772,11 +795,11 @@ func fetchGeminiAdminChannelModels(channel model.ModelChannel) ([]string, error)
 			return nil, err
 		}
 		SetModelChannelAuthHeader(request, channel)
-		response, err := adminModelHTTPClient.Do(request)
+		response, err := channelDiscoveryClient(channel).Do(request)
 		if err != nil {
 			return nil, safeMessageError{message: "读取模型失败：上游接口无响应或网络不可达"}
 		}
-		body, _ := io.ReadAll(response.Body)
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 16<<20))
 		response.Body.Close()
 		if response.StatusCode >= http.StatusBadRequest {
 			return nil, readAdminChannelError(body, response.StatusCode, "读取模型失败")
@@ -1126,7 +1149,7 @@ func modelChannelProvider(channel model.ModelChannel) string {
 	}
 }
 
-func publicChannelInfos(channels []model.ModelChannel, availableModels, availableWorkflows []string) []model.PublicModelChannelInfo {
+func channelInfos(channels []model.ModelChannel, availableModels, availableWorkflows []string, scope, ownerID string) []model.PublicModelChannelInfo {
 	result := []model.PublicModelChannelInfo{}
 	allowed := map[string]bool{}
 	for _, name := range availableWorkflows {
@@ -1134,12 +1157,12 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 	}
 	for _, channel := range channels {
 		if isWorkflowChannelProtocol(channel.Protocol) {
-			if len(channel.Workflows) == 0 || validateWorkflowChannel(channel, "system", "system") != nil {
+			if len(channel.Workflows) == 0 || validateWorkflowChannel(channel, scope, ownerID) != nil {
 				continue
 			}
 			workflows := []model.WorkflowSummary{}
 			for _, entry := range channel.Workflows {
-				if validateWorkflowEntry(channel.Protocol, entry) != nil || (len(availableWorkflows) > 0 && !allowed[workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID})]) {
+				if validateWorkflowEntry(channel.Protocol, entry) != nil || (len(availableWorkflows) > 0 && !allowed[workflowBillingName(WorkflowRef{Scope: scope, ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID})]) {
 					continue
 				}
 				workflows = append(workflows, model.WorkflowSummary{
@@ -1149,8 +1172,9 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 			}
 			if len(workflows) > 0 {
 				result = append(result, model.PublicModelChannelInfo{
-					ID: channel.ID, Protocol: channel.Protocol, Name: channel.Name,
-					Models: []string{}, Workflows: workflows,
+					Scope: scope,
+					ID:    channel.ID, Protocol: channel.Protocol, Name: channel.Name,
+					Models: []string{}, Workflows: workflows, Enabled: true,
 				})
 			}
 			continue
@@ -1174,6 +1198,7 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 		translated, _ := ParameterTranslationModels(channel.ParameterTranslation)
 		translated = filterEnabledModels(translated, models)
 		result = append(result, model.PublicModelChannelInfo{
+			Scope:                      scope,
 			ParameterTranslationModels: translated,
 			ID:                         channel.ID,
 			Protocol:                   channel.Protocol,

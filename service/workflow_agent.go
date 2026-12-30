@@ -23,25 +23,29 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 		return WorkflowAgentDraftResponse{}, safeMessageError{message: "请输入工作流需求"}
 	}
 
-	modelName, err := workflowDraftModel(request.Model)
+	modelName, err := workflowDraftModel(user.ID, request.Model)
 	if err != nil {
 		return WorkflowAgentDraftResponse{}, err
 	}
-	channel, err := SelectModelChannelForModel(modelName, strings.TrimSpace(request.ChannelID), true)
+	channel, personal, err := SelectAccountModelChannel(user.ID, modelName, strings.TrimSpace(request.ChannelID), true)
 	if err != nil {
 		return WorkflowAgentDraftResponse{}, err
 	}
-	credits, err := ModelCost(modelName)
-	if err != nil {
-		return WorkflowAgentDraftResponse{}, err
-	}
-	if err := ConsumeUserCredits(user.ID, modelName, credits, "/workflows/agent-draft"); err != nil {
-		return WorkflowAgentDraftResponse{}, err
+	credits := 0.0
+	if !personal {
+		credits, err = ModelCost(modelName)
+		if err != nil {
+			return WorkflowAgentDraftResponse{}, err
+		}
+		if err := ConsumeUserCredits(user.ID, modelName, credits, "/workflows/agent-draft"); err != nil {
+			return WorkflowAgentDraftResponse{}, err
+		}
 	}
 	refundCredits := func() {
-		_ = RefundUserCredits(user.ID, modelName, credits, "/workflows/agent-draft")
+		if credits > 0 {
+			_ = RefundUserCredits(user.ID, modelName, credits, "/workflows/agent-draft")
+		}
 	}
-
 	messages := workflowAgentMessages(prompt, request.References)
 	body, _ := json.Marshal(map[string]any{
 		"model":       modelName,
@@ -71,7 +75,8 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	SetModelChannelAuthHeader(httpRequest, channel)
 	httpRequest.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: time.Duration(maxInt(channel.Timeout, 600)) * time.Second}
+	client := HTTPClientForChannel(channel)
+	client.Timeout = time.Duration(maxInt(channel.Timeout, 600)) * time.Second
 	response, err := client.Do(httpRequest)
 	if err != nil {
 		refundCredits()
@@ -156,28 +161,18 @@ func DraftCreativeWorkflow(ctx context.Context, request WorkflowAgentDraftReques
 	return WorkflowAgentDraftResponse{Draft: draft, Warnings: warnings, Model: modelName}, nil
 }
 
-func workflowDraftModel(modelName string) (string, error) {
+func workflowDraftModel(userID, modelName string) (string, error) {
 	modelName = strings.TrimSpace(modelName)
 	if modelName != "" {
 		return modelName, nil
 	}
-	settings, err := repository.GetSettings()
+	settings, err := AccountSettings(userID)
 	if err != nil {
 		return "", err
 	}
-	normalized := normalizeSettings(settings)
-	if strings.TrimSpace(normalized.Public.ModelChannel.DefaultTextModel) != "" {
-		return strings.TrimSpace(normalized.Public.ModelChannel.DefaultTextModel), nil
-	}
-	if strings.TrimSpace(normalized.Public.ModelChannel.DefaultModel) != "" {
-		return strings.TrimSpace(normalized.Public.ModelChannel.DefaultModel), nil
-	}
-	for _, channel := range normalized.Private.Channels {
-		for _, model := range channel.Models {
-			if strings.TrimSpace(model) != "" {
-				return strings.TrimSpace(model), nil
-			}
-		}
+	catalog := settings.ModelChannel
+	if name := repairDefaultModel(catalog.DefaultTextModel, catalog.AvailableModels, isTextModelName); name != "" {
+		return name, nil
 	}
 	return "", safeMessageError{message: "请先配置文本模型"}
 }

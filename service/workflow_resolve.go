@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -26,11 +25,6 @@ func resolveWorkflowForUser(user model.AuthUser, ref WorkflowRef, requireEntry b
 		return ResolvedWorkflow{}, errors.New("请选择有效工作流")
 	}
 	var channels []model.ModelChannel
-	var personalWorkflows []struct {
-		ChannelID string                `json:"channelId"`
-		Protocol  string                `json:"protocol"`
-		Workflows []model.WorkflowEntry `json:"workflows"`
-	}
 	ownerScope, ownerID := ref.Scope, user.ID
 	switch ref.Scope {
 	case "system":
@@ -44,28 +38,11 @@ func resolveWorkflowForUser(user model.AuthUser, ref WorkflowRef, requireEntry b
 		channels = settings.Private.Channels
 		ownerID = "system"
 	case "personal":
-		if requireEntry {
-			return ResolvedWorkflow{}, errors.New("请选择后台公开的工作流")
-		}
-		stored, exists, err := repository.GetUserConfig(user.ID)
+		var err error
+		channels, err = AccountChannels(user.ID)
 		if err != nil {
 			return ResolvedWorkflow{}, err
 		}
-		if !exists {
-			return ResolvedWorkflow{}, errors.New("个人工作流配置未保存到账号")
-		}
-		var config struct {
-			LocalChannels    []model.ModelChannel `json:"localChannels"`
-			WorkflowChannels []struct {
-				ChannelID string                `json:"channelId"`
-				Protocol  string                `json:"protocol"`
-				Workflows []model.WorkflowEntry `json:"workflows"`
-			} `json:"workflowChannels"`
-		}
-		if err := json.Unmarshal([]byte(stored.ModelConfig), &config); err != nil {
-			return ResolvedWorkflow{}, errors.New("个人工作流配置格式无效")
-		}
-		channels, personalWorkflows = config.LocalChannels, config.WorkflowChannels
 	default:
 		return ResolvedWorkflow{}, errors.New("工作流归属类型无效")
 	}
@@ -75,14 +52,6 @@ func resolveWorkflowForUser(user model.AuthUser, ref WorkflowRef, requireEntry b
 		}
 		if !isWorkflowChannelProtocol(channel.Protocol) {
 			return ResolvedWorkflow{}, errors.New("目标渠道不是工作流渠道")
-		}
-		if ref.Scope == "personal" {
-			for _, saved := range personalWorkflows {
-				if saved.ChannelID == channel.ID && saved.Protocol == channel.Protocol {
-					channel.Workflows = saved.Workflows
-					break
-				}
-			}
 		}
 		if !requireEntry {
 			return ResolvedWorkflow{Channel: channel, OwnerScope: ownerScope, OwnerID: ownerID}, nil

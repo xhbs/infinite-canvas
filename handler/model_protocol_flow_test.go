@@ -86,14 +86,34 @@ func TestModelProtocolChannelFlow(t *testing.T) {
 			}
 			key, localID := channel.APIKey, ""
 			if test.local {
-				key, localID = "local-key", channel.ID
+				channel.ID = ""
+				key = "local-key"
 				channel.APIKey = key
-				body, err := json.Marshal(map[string]any{"localChannels": []model.ModelChannel{channel}})
-				if err != nil {
+				if err := service.SaveAccountChannel(user.ID, channel); err != nil {
 					t.Fatal(err)
 				}
-				if err := db.Save(&model.UserConfig{UserID: user.ID, ModelConfig: string(body)}).Error; err != nil {
+				catalog, err := service.ListAccountChannels(user.ID)
+				if err != nil || len(catalog.Channels) != 1 || catalog.Channels[0].APIKey != "" {
+					t.Fatal("expected one account channel with redacted credentials", err)
+				}
+				channel = catalog.Channels[0]
+				if err := service.SaveAccountChannel("other-user", channel); err == nil {
+					t.Fatal("another user edited an account channel")
+				}
+				if err := service.DeleteAccountChannel("other-user", channel.ID); err == nil {
+					t.Fatal("another user deleted an account channel")
+				}
+				t.Cleanup(func() {
+					if err := service.DeleteAccountChannel(user.ID, channel.ID); err != nil {
+						t.Error(err)
+					}
+				})
+				localID = channel.ID
+				if err := service.SaveAccountChannel(user.ID, channel); err != nil {
 					t.Fatal(err)
+				}
+				if _, _, err := service.SelectAccountModelChannel("other-user", test.modelName, localID, true); err == nil {
+					t.Fatal("account channel was visible to another user")
 				}
 			}
 			calls, closed, wantCalls := 0, 0, 1
@@ -126,12 +146,8 @@ func TestModelProtocolChannelFlow(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, test.endpoint, strings.NewReader(test.body))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Model-Channel-ID", channel.ID)
-			request.Header.Set(userModelChannelHeader, localID)
 			request.Header.Set("X-Client-Video-Task-ID", taskID)
 			request = request.WithContext(service.WithUser(request.Context(), model.PublicUser(user)))
-			if test.local {
-				request = request.WithContext(context.WithValue(request.Context(), savedAIRequestChannelKey{}, true))
-			}
 			writer := httptest.NewRecorder()
 			switch test.endpoint {
 			case "/chat/completions":

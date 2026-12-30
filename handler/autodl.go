@@ -13,6 +13,7 @@ import (
 )
 
 func AutoDLWorkflows(w http.ResponseWriter, r *http.Request) {
+	user, _ := service.UserFromContext(r.Context())
 	var input struct {
 		ChannelID  string `json:"channelId"`
 		WorkflowID string `json:"workflowId"`
@@ -22,7 +23,7 @@ func AutoDLWorkflows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.WorkflowID != "" {
-		channel, err := service.SelectModelChannelForModel(strings.TrimSpace(input.WorkflowID), strings.TrimSpace(input.ChannelID), true)
+		channel, _, err := service.SelectAccountModelChannel(user.ID, strings.TrimSpace(input.WorkflowID), strings.TrimSpace(input.ChannelID), true)
 		if err != nil || !service.IsAutoDLChannel(channel) {
 			Fail(w, "AutoDL 渠道或工作流不可用")
 			return
@@ -35,7 +36,7 @@ func AutoDLWorkflows(w http.ResponseWriter, r *http.Request) {
 		OK(w, workflow)
 		return
 	}
-	settings, err := service.PublicSettings()
+	settings, err := service.AccountSettings(user.ID)
 	if err != nil {
 		FailError(w, err)
 		return
@@ -44,7 +45,7 @@ func AutoDLWorkflows(w http.ResponseWriter, r *http.Request) {
 		if entry.ID != strings.TrimSpace(input.ChannelID) || entry.Protocol != "autodl" || len(entry.Models) == 0 {
 			continue
 		}
-		channel, err := service.SelectModelChannelForModel(entry.Models[0], entry.ID, true)
+		channel, _, err := service.SelectAccountModelChannel(user.ID, entry.Models[0], entry.ID, true)
 		if err != nil || !service.IsAutoDLChannel(channel) {
 			break
 		}
