@@ -1,4 +1,5 @@
 import axios from "axios";
+import type { ModelChannelProtocol } from "@/lib/model-channel";
 import { nanoid } from "nanoid";
 import { aiHeaders, refreshRemoteUser, taskHeaders } from "./model-request";
 import { findParameterTranslation, normalizeTranslationAspectRatio, translationBody, translationMediaAddress, type MatchedTranslation, type TranslationInput, type TranslationResult } from "./channel-parameter-translation";
@@ -9,13 +10,13 @@ import { dataUrlToGeminiInlineData, isGeminiConfig, isGeminiVideoModel } from "@
 import { isGeminiVeo31Model, normalizeGeminiVideoDuration, normalizeGeminiVideoRatio, normalizeGeminiVideoResolution } from "@/lib/gemini-video";
 import { boolConfig, isSeedanceVideoConfig, normalizeSeedanceDuration, normalizeSeedanceRatio } from "@/lib/seedance-video";
 import { isKIEGrokVideoModel, isKIEKlingV3Config, kieKlingOmniVariant } from "./protocols/kling-models";
-import { autoDLBaseUrl, getAutoDLCapabilities } from "@/lib/autodl";
+import { getAutoDLCapabilities } from "@/lib/autodl";
 import { fetchAutoDLWorkflow } from "./autodl";
 import { isAgnesVideoV25Model, isCogVideoX3Model, isWan3VideoModel, modelKey, normalizeCogVideoX3Duration, supportsVideoAudioGeneration, videoDurationOptionsForModel } from "@/lib/video-model-capabilities";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { imageToDataUrl, resolveImageUrl } from "@/services/image-storage";
 import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady } from "@/services/canvas-image-annotation-guard";
-import { channelProtocolForConfig, type AiConfig, type VideoElementReference } from "@/stores/use-config-store";
+import { channelIdForActiveModel, channelProtocolForConfig, type AiConfig, type VideoElementReference } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { deleteUpyunReferenceFile, isUpyunReferenceStorageReady, loadUpyunReferenceStorage, uploadUpyunReferenceFile } from "@/services/upyun-reference-storage";
 import type { ReferenceImage } from "@/types/image";
@@ -26,7 +27,7 @@ export type VideoResponse = { parameter_translation?: boolean; translationSnapsh
 type ApiVideoEnvelope = { code: number; data?: VideoResponse | VideoResponse[] | null; msg?: string; message?: string };
 type ApiVideoResponse = VideoResponse | ApiVideoEnvelope;
 export type VideoGenerationResult = { id: string; url: string; durationMs: number; width: number; height: number; bytes: number; mimeType: string; task: VideoResponse };
-type LocalVideoTranslationSnapshot = { match:MatchedTranslation; input:TranslationInput; baseUrl:string; protocol:AiConfig["localChannels"][number]["protocol"]; taskIds:string[]; completed:Record<string,TranslationResult> };
+type LocalVideoTranslationSnapshot = { match:MatchedTranslation; input:TranslationInput; baseUrl:string; protocol:ModelChannelProtocol; taskIds:string[]; completed:Record<string,TranslationResult> };
 export type CreatedVideoGenerationTask = { task: VideoResponse; pollId: string; startedAt: number; requestBody: unknown };
 export type VideoProgressHandler = (progress: number, task: VideoResponse) => void;
 export type VideoPreparationStage = "preparing" | "uploading" | "submitting";
@@ -310,7 +311,7 @@ async function createAgnesVideoV25RequestBody(config: AiConfig, model: string, p
 
 async function createVideoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>, options: VideoTaskCreateOptions) {
     if (videoChannelProtocol(config, model) === "autodl") {
-        const capabilities = getAutoDLCapabilities(await fetchAutoDLWorkflow(autoDLBaseUrl(config, model), model));
+        const capabilities = getAutoDLCapabilities(await fetchAutoDLWorkflow(channelIdForActiveModel({ ...config, model, videoModel: model }), model));
         if (!capabilities) throw new VideoRequestError("当前 AutoDL 工作流尚未适配");
         const { autoDLReferenceURL } = await import("./direct-ai");
         const [images, videos, audios, firstFrame, lastFrame] = await Promise.all([

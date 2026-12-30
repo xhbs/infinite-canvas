@@ -216,8 +216,6 @@ export type AdminPublicModelChannelSettings = {
         workflow: string;
         workflowAgent: string;
     };
-    allowCustomChannel: boolean;
-    allowUserRemoteChannel: boolean;
 };
 
 export type AdminModelCost = {
@@ -231,13 +229,12 @@ export type AdminPublicModelChannelInfo = {
     id: string;
     protocol: AdminModelChannel["protocol"];
     name: string;
-    baseUrl: string;
     models: string[];
     modelCapabilities?: ModelCapabilities;
     weight: number;
     timeout: number;
     enabled: boolean;
-    remark: string;
+    provider?: string;
     workflows?: WorkflowSummary[];
 };
 

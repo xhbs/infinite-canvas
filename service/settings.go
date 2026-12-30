@@ -11,8 +11,8 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
-	"sort"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,19 +25,15 @@ var adminModelHTTPClient = &http.Client{Timeout: 30 * time.Second}
 func PublicSettings() (model.PublicSetting, error) {
 	settings, err := repository.GetSettings()
 	settings = normalizeSettings(settings)
-	settings.Public.ModelChannel.Channels = publicChannelInfos(settings.Private.Channels, settings.Public.ModelChannel.AvailableModels, settings.Public.ModelChannel.AvailableWorkflows)
-	if len(settings.Public.ModelChannel.AvailableModels) == 0 {
-		settings.Public.ModelChannel.AvailableModels = enabledChannelModels(settings.Private.Channels)
+	public := &settings.Public.ModelChannel
+	channels := settings.Private.Channels
+	public.Channels = publicChannelInfos(channels, public.AvailableModels, public.AvailableWorkflows)
+	models := enabledChannelModels(channels)
+	if len(public.AvailableModels) > 0 {
+		models = filterEnabledModels(public.AvailableModels, models)
 	}
+	public.AvailableModels = models
 	return settings.Public, err
-}
-
-func UserCanUseRemoteModelChannel(user model.AuthUser) bool {
-	if user.Role == model.UserRoleAdmin {
-		return true
-	}
-	settings, err := PublicSettings()
-	return err == nil && settings.ModelChannel.AllowUserRemoteChannel != nil && *settings.ModelChannel.AllowUserRemoteChannel
 }
 
 func AdminSettings() (model.Settings, error) {
@@ -50,10 +46,11 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	if err != nil {
 		return model.Settings{}, err
 	}
-	settings = normalizeSettings(settings)
+	settings.Private = normalizePrivateSetting(settings.Private)
 	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
 	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))
 	keepPrivateStorageSecrets(&settings, normalizeSettings(saved))
+	settings.Public = normalizePublicSetting(settings.Public)
 	for _, channel := range settings.Private.Channels {
 		if _, err := ParameterTranslationModels(channel.ParameterTranslation); err != nil {
 			return model.Settings{}, fmt.Errorf("渠道 %s：%w", channel.Name, err)
@@ -110,12 +107,8 @@ func AdminTestChannelModel(index *int, channel model.ModelChannel, modelName str
 
 func normalizeSettings(settings model.Settings) model.Settings {
 	settings.Private = normalizePrivateSetting(settings.Private)
-	settings.Public = normalizePublicSettingWithChannels(settings.Public, settings.Private.Channels)
+	settings.Public = normalizePublicSetting(settings.Public)
 	return settings
-}
-
-func normalizePublicSetting(setting model.PublicSetting) model.PublicSetting {
-	return normalizePublicSettingWithChannels(setting, nil)
 }
 
 func DefaultSystemPrompts() model.SystemPromptSetting {
@@ -166,7 +159,7 @@ func DefaultSystemPrompts() model.SystemPromptSetting {
 	}
 }
 
-func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []model.ModelChannel) model.PublicSetting {
+func normalizePublicSetting(setting model.PublicSetting) model.PublicSetting {
 	if setting.ModelChannel.AvailableModels == nil {
 		setting.ModelChannel.AvailableModels = []string{}
 	}
@@ -202,31 +195,12 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 		}
 		setting.ModelChannel.ModelCosts[i].Credits = normalizeCredits(setting.ModelChannel.ModelCosts[i].Credits)
 	}
-	if setting.ModelChannel.AllowCustomChannel == nil {
-		enabled := true
-		setting.ModelChannel.AllowCustomChannel = &enabled
-	}
-	if setting.ModelChannel.AllowUserRemoteChannel == nil {
-		enabled := false
-		setting.ModelChannel.AllowUserRemoteChannel = &enabled
-	}
 	if setting.Auth.AllowRegister == nil {
 		enabled := true
 		setting.Auth.AllowRegister = &enabled
 	}
-	setting.ModelChannel.AvailableModels = filterEnabledModels(setting.ModelChannel.AvailableModels, enabledChannelModels(channels))
-	workflows := []string{}
-	for _, channel := range channels {
-		if !isWorkflowChannelProtocol(channel.Protocol) {
-			continue
-		}
-		for _, entry := range channel.Workflows {
-			if entry.Enabled && entry.Provider == channel.Protocol {
-				workflows = append(workflows, workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID}))
-			}
-		}
-	}
-	setting.ModelChannel.AvailableWorkflows = filterEnabledModels(setting.ModelChannel.AvailableWorkflows, workflows)
+	setting.ModelChannel.AvailableModels = uniqueModelNames(setting.ModelChannel.AvailableModels)
+	setting.ModelChannel.AvailableWorkflows = uniqueModelNames(setting.ModelChannel.AvailableWorkflows)
 	setting.ModelChannel.DefaultTextModel = repairDefaultModel(setting.ModelChannel.DefaultTextModel, setting.ModelChannel.AvailableModels, isTextModelName)
 	setting.ModelChannel.DefaultImageModel = repairDefaultModel(setting.ModelChannel.DefaultImageModel, setting.ModelChannel.AvailableModels, isImageModelName)
 	setting.ModelChannel.DefaultVideoModel = repairDefaultModel(setting.ModelChannel.DefaultVideoModel, setting.ModelChannel.AvailableModels, isVideoModelName)
@@ -354,11 +328,9 @@ func SelectModelChannelForModel(modelName string, channelID string, publicOnly b
 		return model.ModelChannel{}, err
 	}
 	privateChannels := normalizePrivateSetting(settings.Private).Channels
-	if publicOnly && len(settings.Public.ModelChannel.AvailableModels) > 0 {
-		selected := filterEnabledModels(settings.Public.ModelChannel.AvailableModels, enabledChannelModels(privateChannels))
-		if len(selected) > 0 && !slices.Contains(selected, modelName) {
-			return model.ModelChannel{}, safeMessageError{message: "模型未开放"}
-		}
+	allowed := uniqueModelNames(settings.Public.ModelChannel.AvailableModels)
+	if publicOnly && len(allowed) > 0 && !slices.Contains(allowed, modelName) {
+		return model.ModelChannel{}, safeMessageError{message: "模型未开放"}
 	}
 	channels := modelChannelsForModel(privateChannels, modelName)
 	if len(channels) == 0 {
@@ -437,10 +409,14 @@ func isArkAgentPlanChannel(channel model.ModelChannel) bool {
 	return strings.HasSuffix(baseURL, "/api/plan/v3")
 }
 
+func modelChannelReady(channel model.ModelChannel) bool {
+	return channel.Enabled && !isWorkflowChannelProtocol(channel.Protocol) && strings.TrimSpace(channel.BaseURL) != "" && strings.TrimSpace(channel.APIKey) != ""
+}
+
 func enabledChannelModels(channels []model.ModelChannel) []string {
 	models := []string{}
 	for _, channel := range channels {
-		if !channel.Enabled || isWorkflowChannelProtocol(channel.Protocol) {
+		if !modelChannelReady(channel) {
 			continue
 		}
 		models = append(models, channel.Models...)
@@ -1126,10 +1102,7 @@ func providerSecureHash(parts []string) string {
 func modelChannelsForModel(channels []model.ModelChannel, modelName string) []model.ModelChannel {
 	result := []model.ModelChannel{}
 	for _, channel := range channels {
-		if isWorkflowChannelProtocol(channel.Protocol) {
-			continue
-		}
-		if !channel.Enabled || channel.BaseURL == "" || channel.APIKey == "" {
+		if !modelChannelReady(channel) {
 			continue
 		}
 		for _, item := range channel.Models {
@@ -1142,6 +1115,17 @@ func modelChannelsForModel(channels []model.ModelChannel, modelName string) []mo
 	return result
 }
 
+func modelChannelProvider(channel model.ModelChannel) string {
+	switch {
+	case strings.EqualFold(strings.TrimSpace(channel.Protocol), "apimart"):
+		return "apimart"
+	case isKIEAdminChannel(channel):
+		return "kie"
+	default:
+		return ""
+	}
+}
+
 func publicChannelInfos(channels []model.ModelChannel, availableModels, availableWorkflows []string) []model.PublicModelChannelInfo {
 	result := []model.PublicModelChannelInfo{}
 	allowed := map[string]bool{}
@@ -1150,9 +1134,12 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 	}
 	for _, channel := range channels {
 		if isWorkflowChannelProtocol(channel.Protocol) {
+			if len(channel.Workflows) == 0 || validateWorkflowChannel(channel, "system", "system") != nil {
+				continue
+			}
 			workflows := []model.WorkflowSummary{}
 			for _, entry := range channel.Workflows {
-				if !entry.Enabled || entry.Provider != channel.Protocol || (len(availableWorkflows) > 0 && !allowed[workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID})]) {
+				if validateWorkflowEntry(channel.Protocol, entry) != nil || (len(availableWorkflows) > 0 && !allowed[workflowBillingName(WorkflowRef{Scope: "system", ChannelID: channel.ID, Kind: entry.Kind, WorkflowID: entry.WorkflowID})]) {
 					continue
 				}
 				workflows = append(workflows, model.WorkflowSummary{
@@ -1168,7 +1155,7 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 			}
 			continue
 		}
-		if !channel.Enabled || channel.BaseURL == "" || len(channel.Models) == 0 {
+		if !modelChannelReady(channel) || len(channel.Models) == 0 {
 			continue
 		}
 		models := append([]string{}, channel.Models...)
@@ -1191,12 +1178,11 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 			ID:                         channel.ID,
 			Protocol:                   channel.Protocol,
 			Name:                       channel.Name,
-			BaseURL:                    channel.BaseURL,
+			Provider:                   modelChannelProvider(channel),
 			Models:                     models,
 			Weight:                     channel.Weight,
 			Timeout:                    channel.Timeout,
 			Enabled:                    channel.Enabled,
-			Remark:                     channel.Remark,
 
 			ModelCapabilities: modelCapabilities,
 		})

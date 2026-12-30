@@ -17,6 +17,7 @@ const capabilityOptions: Array<{ label: string; value: ModelCapability }> = [
 ];
 
 type ChannelModelSelectorModalProps = {
+    token: string;
     channel?: { name?: string; protocol?: string; baseUrl?: string; modelCapabilities?: ModelCapabilities };
     parameterTranslation?: string;
     models: string[];
@@ -28,9 +29,9 @@ type ChannelModelSelectorModalProps = {
     onModelsFetched?: (models: string[]) => void;
 };
 
-export function ChannelModelSelectorModal({ channel, parameterTranslation, models, disabledModels: initialDisabledModels = [], sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
+export function ChannelModelSelectorModal({ token, channel, parameterTranslation, models, disabledModels: initialDisabledModels = [], sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched }: ChannelModelSelectorModalProps) {
     const { message } = App.useApp();
-    const modelLabel = useAutoDLWorkflowNames(channel ? [channel] : []);
+    const modelLabel = useAutoDLWorkflowNames(channel ? [channel] : [], token);
     const [source, setSource] = useState(() => uniqueModels(sourceModels));
     const [disabledModels, setDisabledModels] = useState(() => uniqueModels(initialDisabledModels));
     const [existing, setExisting] = useState(() => uniqueModels([...models, ...initialDisabledModels]));

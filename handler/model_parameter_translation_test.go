@@ -146,10 +146,10 @@ func TestParameterTranslationChannelFlow(t *testing.T) {
 			}
 		})
 	}
-	t.Run("personal-channel", func(t *testing.T) {
+	t.Run("saved-personal-channel", func(t *testing.T) {
 		ctx := service.WithUser(context.Background(), model.PublicUser(user))
 		raw := json.RawMessage(`{"localChannels":[{"id":"personal","protocol":"openai","baseUrl":"https://upstream.invalid/v1","apiKey":"personal-key","models":["personal-model"]}],"channelTranslations":[{"channelId":"personal","parameterTranslation":"{models:{'personal-model':{POST:{url:'/personal',body:{prompt}},result:'url'}}}"}]}`)
-		if _, err := service.SaveCurrentUserModelConfig(ctx, raw); err != nil {
+		if _, err := repository.SaveUserConfig(model.UserConfig{UserID: user.ID, ModelConfig: string(raw)}); err != nil {
 			t.Fatal(err)
 		}
 		calls := 0
@@ -164,22 +164,23 @@ func TestParameterTranslationChannelFlow(t *testing.T) {
 		r.Header.Set("X-User-Model-Channel-ID", "personal")
 		w := httptest.NewRecorder()
 		proxyAIRequest(w, r, "/images/generations")
+		if !strings.Contains(w.Body.String(), "请选择后台模型渠道") || calls != 0 {
+			t.Fatalf("personal channel accepted from browser: %s calls=%d", w.Body, calls)
+		}
+		r = httptest.NewRequest("POST", "/images/generations", strings.NewReader(`{"model":"personal-model","_parameterTranslation":{"kind":"image","variables":{"prompt":"personal prompt"}}}`)).WithContext(context.WithValue(ctx, savedAIRequestChannelKey{}, true))
+		r.Header.Set(userModelChannelHeader, "personal")
+		w = httptest.NewRecorder()
+		proxyAIRequest(w, r, "/images/generations")
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "https://media.invalid/personal.png") || calls != 1 {
 			t.Fatalf("personal response %s calls=%d", w.Body, calls)
 		}
-		if _, err := service.SaveCurrentUserModelConfig(ctx, json.RawMessage(`{"localChannels":[{"id":"personal","protocol":"openai","baseUrl":"https://upstream.invalid/v1","apiKey":"personal-key","models":["personal-model"]}]}`)); err != nil {
-			t.Fatal(err)
+		result, err := service.SaveCurrentUserModelConfig(ctx, json.RawMessage(`{"videoSeconds":"6","localChannels":[],"channelTranslations":[]}`))
+		if err != nil || string(result.ModelConfig) != `{"videoSeconds":"6"}` {
+			t.Fatalf("public preferences: %s %v", result.ModelConfig, err)
 		}
 		preserved, err := service.SelectUserLocalModelChannelForModel(user.ID, "personal-model", "personal")
 		if err != nil || preserved.ParameterTranslation == "" {
-			t.Fatalf("omitted source lost: %v", err)
-		}
-		if _, err := service.SaveCurrentUserModelConfig(ctx, json.RawMessage(`{"localChannels":[{"id":"personal","protocol":"openai","baseUrl":"https://upstream.invalid/v1","apiKey":"personal-key","models":["personal-model"]}],"channelTranslations":[]}`)); err != nil {
-			t.Fatal(err)
-		}
-		channel, err := service.SelectUserLocalModelChannelForModel(user.ID, "personal-model", "personal")
-		if err != nil || channel.ParameterTranslation != "" {
-			t.Fatalf("personal clear failed: %v %s", err, channel.ParameterTranslation)
+			t.Fatalf("saved channel lost: %v", err)
 		}
 	})
 }

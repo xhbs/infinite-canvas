@@ -163,7 +163,10 @@ func CurrentUserConfig(ctx context.Context) (UserConfigPayload, error) {
 		return result, nil
 	}
 	if strings.TrimSpace(config.ModelConfig) != "" {
-		result.ModelConfig = json.RawMessage(config.ModelConfig)
+		var saved map[string]json.RawMessage
+		if json.Unmarshal([]byte(config.ModelConfig), &saved) == nil {
+			result.ModelConfig, _ = json.Marshal(modelPreferences(saved))
+		}
 	}
 	if strings.TrimSpace(config.StorageProvider) != "" {
 		providers := readUserStorageProviders(config.StorageProvider)
@@ -199,39 +202,40 @@ func readUserStorageProviders(raw string) UserStorageProviders {
 	return providers
 }
 
-func SaveCurrentUserModelConfig(ctx context.Context, raw json.RawMessage) (UserConfigPayload, error) {
-	user, ok := UserFromContext(ctx)
-	if !ok || user.ID == "" {
-		return UserConfigPayload{}, errors.New("请先登录")
+func modelPreferences(config map[string]json.RawMessage) map[string]json.RawMessage {
+	preferences := map[string]json.RawMessage{}
+	for _, key := range strings.Fields(`model imageModel videoModel textModel audioModel imageWorkflowRef videoWorkflowRef audioWorkflowRef audioVoice audioFormat audioSpeed audioInstructions grokTtsVoice grokTtsLanguage grokTtsFormat grokTtsSpeed glmTtsVoice glmTtsFormat glmTtsSpeed mimoTtsVoice mimoTtsFormat mimoVoiceDesignPrompt geminiTtsVoice miniMaxTtsVoice miniMaxTtsFormat miniMaxTtsSpeed videoSeconds videoMode videoNegativePrompt videoMultiShot videoShotType videoMultiPrompt videoElementList vquality videoGenerateAudio videoWatermark videoCharacterOrientation quality size videoSize count canvasImageCount nodeRegenerateBehavior timeout apiMode streamImages streamPartialImages responseFormatB64Json codexCli syncStorageConfig syncWebDAVStorageConfig activeChannelId imageChannelId videoChannelId textChannelId audioChannelId`) {
+		if value, ok := config[key]; ok {
+			preferences[key] = value
+		}
 	}
-	config, _, err := repository.GetUserConfig(user.ID)
+	return preferences
+}
+
+func SaveCurrentUserModelConfig(ctx context.Context, raw json.RawMessage) (UserConfigPayload, error) {
+	var incoming map[string]json.RawMessage
+	if json.Unmarshal(raw, &incoming) != nil || incoming == nil {
+		return UserConfigPayload{}, safeMessageError{message: "模型偏好格式错误"}
+	}
+	config, err := currentUserConfig(ctx)
 	if err != nil {
 		return UserConfigPayload{}, err
 	}
-	current := now()
-	if config.UserID == "" {
-		config.UserID = user.ID
-		config.CreatedAt = current
-	}
-	var incoming, saved map[string]json.RawMessage
-	if json.Unmarshal(raw, &incoming) == nil && incoming != nil {
-		var input userModelConfigInput
-		if json.Unmarshal(raw, &input) != nil {
-			return UserConfigPayload{}, errors.New("模型配置格式错误")
-		}
-		for _, translation := range input.ChannelTranslations {
-			if _, err := ParameterTranslationModels(translation.ParameterTranslation); err != nil {
-				return UserConfigPayload{}, err
-			}
-		}
-		if _, supplied := incoming["channelTranslations"]; !supplied && json.Unmarshal([]byte(config.ModelConfig), &saved) == nil && saved["channelTranslations"] != nil {
-			incoming["channelTranslations"] = saved["channelTranslations"]
-			raw, _ = json.Marshal(incoming)
+	var saved map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(config.ModelConfig), &saved)
+	preferences := modelPreferences(incoming)
+	// 已保存的任务仍可能引用旧渠道，账号偏好更新不能覆盖这些配置。
+	for _, key := range []string{"localChannels", "workflowChannels", "channelTranslations"} {
+		if value := saved[key]; value != nil {
+			preferences[key] = value
 		}
 	}
-	config.ModelConfig = string(raw)
-	config.UpdatedAt = current
-	if _, err := repository.SaveUserConfig(config); err != nil {
+	encoded, err := json.Marshal(preferences)
+	if err != nil {
+		return UserConfigPayload{}, err
+	}
+	config.ModelConfig = string(encoded)
+	if _, err := repository.SaveUserConfig(config, "model_config"); err != nil {
 		return UserConfigPayload{}, err
 	}
 	return CurrentUserConfig(ctx)
@@ -249,7 +253,7 @@ func CurrentUserImageHistory(ctx context.Context) (json.RawMessage, error) {
 }
 
 func SaveCurrentUserImageHistory(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
-	config, err := saveCurrentUserConfigField(ctx, func(config *model.UserConfig) {
+	config, err := saveCurrentUserConfigField(ctx, "image_history", func(config *model.UserConfig) {
 		config.ImageHistory = string(raw)
 	})
 	if err != nil {
@@ -270,7 +274,7 @@ func CurrentUserAssetData(ctx context.Context) (json.RawMessage, error) {
 }
 
 func SaveCurrentUserAssetData(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
-	config, err := saveCurrentUserConfigField(ctx, func(config *model.UserConfig) {
+	config, err := saveCurrentUserConfigField(ctx, "asset_data", func(config *model.UserConfig) {
 		config.AssetData = string(raw)
 	})
 	if err != nil {
@@ -294,7 +298,7 @@ func currentUserConfig(ctx context.Context) (model.UserConfig, error) {
 	return config, nil
 }
 
-func saveCurrentUserConfigField(ctx context.Context, patch func(config *model.UserConfig)) (model.UserConfig, error) {
+func saveCurrentUserConfigField(ctx context.Context, column string, patch func(config *model.UserConfig)) (model.UserConfig, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" {
 		return model.UserConfig{}, errors.New("请先登录")
@@ -310,5 +314,5 @@ func saveCurrentUserConfigField(ctx context.Context, patch func(config *model.Us
 	}
 	patch(&config)
 	config.UpdatedAt = current
-	return repository.SaveUserConfig(config)
+	return repository.SaveUserConfig(config, column)
 }

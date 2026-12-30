@@ -27,8 +27,7 @@ description: settings 表中 public 和 private 配置结构说明
     "defaultModel": "gpt-image-2",
     "defaultImageModel": "gpt-image-2",
     "defaultTextModel": "gpt-5.5",
-    "systemPrompt": "",
-    "allowCustomChannel": true
+    "systemPrompt": ""
   },
   "auth": {
     "allowRegister": true,
@@ -48,14 +47,14 @@ description: settings 表中 public 和 private 配置结构说明
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `availableModels` | string[] | 系统可用模型；保存设置时会自动合并所有已启用私有渠道的模型 |
+| `availableModels` | string[] | 可对外开放的模型；空列表开放所有已启用且可用的渠道模型，非空时按交集开放 |
+| `availableWorkflows` | string[] | 可对外开放的工作流标识；空列表开放所有已启用且可用的工作流，非空时只开放所选条目 |
 | `modelCosts` | object[] | 模型算力点配置，视频模型可按分辨率设置每秒单价；图片按张、文本和音频按次预扣，上游失败时返还；视频智能时长 `-1` 按 15 秒计算，未配置默认不扣除 |
 | `defaultModel` | string | 默认模型，从 `availableModels` 中选择；为空或失效时优先选择文本模型 |
 | `defaultImageModel` | string | 默认图片模型，从 `availableModels` 中选择；为空或失效时优先选择 `seedream`、`image`、`gpt-image` 模型 |
 | `defaultVideoModel` | string | 默认视频模型，从 `availableModels` 中选择；为空或失效时优先选择 `seedance`、`video` 模型 |
 | `defaultTextModel` | string | 默认文本模型，从 `availableModels` 中选择；为空或失效时优先选择非图片/视频模型 |
 | `systemPrompt` | string | 系统提示词 |
-| `allowCustomChannel` | boolean | 是否允许用户在配置弹窗中切换为本地直连渠道，默认允许 |
 
 `modelCosts` 每项字段：
 
@@ -65,12 +64,7 @@ description: settings 表中 public 和 private 配置结构说明
 | `resolution` | string | 可选，视频分辨率；同一模型可配置多条分辨率覆盖单价，未匹配时使用该模型未设置分辨率的默认单价 |
 | `credits` | number | 图片每张、视频每秒、文本和音频每次调用预扣的算力点，最多保留两位小数 |
 
-用户侧请求模式：
-
-| 模式 | 说明 |
-| --- | --- |
-| 云端渠道 | 使用后端 `/api/v1/*` 代理接口，请求会按模型名匹配 `private.value.channels` 中的可用渠道 |
-| 本地直连 | 默认可选；`allowCustomChannel` 关闭后不可选，用户在浏览器本地配置 `baseUrl`、`apiKey` 和模型列表后直接请求模型接口 |
+网页从 `GET /api/settings` 读取开放的模型和工作流目录，登录后通过 `/api/v1/*` 提交生成并读取状态和结果。后端按模型名称和可选的 `X-Model-Channel-ID` 选择已公开的渠道，并负责上游请求和任务轮询。
 
 `auth` 字段：
 
@@ -104,14 +98,14 @@ description: settings 表中 public 和 private 配置结构说明
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `channels` | object[] | 模型渠道列表 |
+| `channels` | object[] | 管理员配置的模型和工作流渠道列表 |
 | `promptSync` | object | GitHub 远程提示词定时同步配置 |
 
 `channels` 每项字段：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `protocol` | string | 协议，支持 OpenAI、Gemini、Grok2API、MiniMax、APIMart、KIE、MiMo |
+| `protocol` | string | 协议，例如 OpenAI、Gemini、TokenDance、AutoDL、RunningHub、ComfyUI |
 | `name` | string | 渠道名称 |
 | `baseUrl` | string | 渠道接口地址 |
 | `apiKey` | string | 渠道密钥 |
@@ -121,9 +115,9 @@ description: settings 表中 public 和 private 配置结构说明
 | `enabled` | boolean | 是否启用 |
 | `remark` | string | 备注 |
 
-后端调用模型时，会从已启用、已配置 `baseUrl` 和 `apiKey`、且 `models` 包含目标模型的渠道中选择一个。
+管理后台统一保存模型和工作流渠道。TokenDance 密钥由管理员填写。普通模型渠道需启用并配置上游地址和密钥，且模型需在该渠道启用。
 
-公开渠道信息增加 `parameterTranslationModels: string[]`，只列出已配置生成请求且允许使用的模型名，供前端选择调用入口；不公开转译原文和密钥。个人渠道原文随用户 `modelConfig.channelTranslations` 保存，每项为 `{ channelId, parameterTranslation }`，与外部 `localChannels` 的 URL、密钥和模型配置分开。
+公开目录提供渠道标识、名称、协议、可用模型及分类，以及可用工作流的摘要。`parameterTranslationModels` 仅列出已配置转译且已公开的模型。上游地址、密钥、完整工作流和转译原文均属于私有设置。
 
 `promptSync` 字段：
 

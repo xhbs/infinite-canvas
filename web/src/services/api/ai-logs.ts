@@ -1,4 +1,4 @@
-import { localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { channelForActiveModel, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { ensureAnonymousStorageSession } from "@/services/anonymous-storage";
 import type { AdminAICallLog } from "./admin";
@@ -63,9 +63,8 @@ function responseFailure(value: unknown, depth = 0): string {
     return [body.data, body.response, body.result, body.events].map((item) => responseFailure(item, depth + 1)).find(Boolean) || "";
 }
 
-function createSanitizer(config: AiConfig, headers?: HeadersInit) {
-    const channel = localChannelForActiveModel(config);
-    const secrets = new Set([config.apiKey, channel?.apiKey, channel?.uploadApiKey, useUserStore.getState().token].filter((value): value is string => Boolean(value)));
+function createSanitizer(headers?: HeadersInit) {
+    const secrets = new Set([useUserStore.getState().token].filter((value): value is string => Boolean(value)));
     new Headers(headers).forEach((value, key) => {
         if (secretField(key)) {
             secrets.add(value);
@@ -155,11 +154,11 @@ export async function loggedAIFetch(config: AiConfig, url: string | URL, init: R
     const token = useUserStore.getState().token;
     if (!token) void ensureAnonymousStorageSession().catch(warnLogFailure);
     const startedAt = Date.now();
-    const channel = localChannelForActiveModel(config);
+    const channel = channelForActiveModel(config);
     const context = { ...config.aiLogContext };
     const report = async (response?: Response, error?: unknown, payload?: unknown) => {
         try {
-            const sanitizer = createSanitizer(config, init.headers);
+            const sanitizer = createSanitizer(init.headers);
             let body: unknown = "";
             try { body = payload !== undefined ? payload : response ? await responseBody(response) : ""; }
             catch (readError) { error ||= readError; body = "[响应体读取失败]"; }

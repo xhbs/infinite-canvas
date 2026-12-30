@@ -8,7 +8,7 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { dataUrlToGeminiInlineData, isGeminiConfig } from "@/lib/gemini";
 import { imageToDataUrl, resolveImageUrl, type UploadedImage } from "@/services/image-storage";
 import { deleteUpyunReferenceFile, isUpyunReferenceStorageReady, loadUpyunReferenceStorage, uploadUpyunReferenceFile } from "@/services/upyun-reference-storage";
-import { channelProtocolForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
 import type { ReferenceImage } from "@/types/image";
@@ -772,14 +772,6 @@ export async function requestImageQuestion(config: AiConfig, messages: ChatCompl
     }
     refreshRemoteUser(config);
     return answer || "没有返回内容";
-}
-
-export async function fetchImageModels(config: AiConfig) {
-    if (config.channelMode === "remote") return config.models;
-    const channel = localChannelForActiveModel(config);
-    if (!channel) throw new Error("请先配置模型渠道");
-    if (useUserStore.getState().user?.role !== "admin") return channel.models;
-    return apiPost<string[]>("/api/admin/settings/channel-models", { channel }, accountToken());
 }
 
 async function createGeminiImageBody(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams) {

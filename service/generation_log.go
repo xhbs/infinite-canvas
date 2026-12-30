@@ -256,7 +256,7 @@ func migrateUserImageGenerationLogs(userID string) error {
 	}
 	if err := json.Unmarshal([]byte(config.ImageHistory), &legacy); err != nil || len(legacy.Logs) == 0 {
 		config.ImageHistory = ""
-		_, saveErr := repository.SaveUserConfig(config)
+		_, saveErr := repository.SaveUserConfig(config, "image_history")
 		return saveErr
 	}
 	logs := make([]model.ImageGenerationLog, 0, len(legacy.Logs))
@@ -270,7 +270,6 @@ func migrateUserImageGenerationLogs(userID string) error {
 		return err
 	}
 	config.ImageHistory = ""
-	_, err = repository.SaveUserConfig(config)
+	_, err = repository.SaveUserConfig(config, "image_history")
 	return err
 }
-

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/tigerowo/infinite-canvas/model"
@@ -12,27 +13,69 @@ import (
 )
 
 func AutoDLWorkflows(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var input struct {
-		BaseURL string `json:"baseUrl"`
+		ChannelID  string `json:"channelId"`
 		WorkflowID string `json:"workflowId"`
 	}
-	if json.NewDecoder(r.Body).Decode(&input) != nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&input) != nil || strings.TrimSpace(input.ChannelID) == "" {
+		Fail(w, "请选择后台 AutoDL 渠道")
+		return
+	}
+	if input.WorkflowID != "" {
+		channel, err := service.SelectModelChannelForModel(strings.TrimSpace(input.WorkflowID), strings.TrimSpace(input.ChannelID), true)
+		if err != nil || !service.IsAutoDLChannel(channel) {
+			Fail(w, "AutoDL 渠道或工作流不可用")
+			return
+		}
+		workflow, err := service.AutoDLWorkflowDetail(channel.BaseURL, input.WorkflowID)
+		if err != nil {
+			Fail(w, "AutoDL 工作流详情读取失败")
+			return
+		}
+		OK(w, workflow)
+		return
+	}
+	settings, err := service.PublicSettings()
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	for _, entry := range settings.ModelChannel.Channels {
+		if entry.ID != strings.TrimSpace(input.ChannelID) || entry.Protocol != "autodl" || len(entry.Models) == 0 {
+			continue
+		}
+		channel, err := service.SelectModelChannelForModel(entry.Models[0], entry.ID, true)
+		if err != nil || !service.IsAutoDLChannel(channel) {
+			break
+		}
+		workflows, err := service.AutoDLWorkflows(channel.BaseURL)
+		if err != nil {
+			Fail(w, "AutoDL 工作流列表读取失败")
+			return
+		}
+		workflows = slices.DeleteFunc(workflows, func(workflow service.AutoDLWorkflow) bool {
+			return !slices.Contains(entry.Models, workflow.UUID)
+		})
+		OK(w, workflows)
+		return
+	}
+	Fail(w, "AutoDL 渠道不可用")
+}
+
+func AdminAutoDLWorkflows(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		BaseURL string `json:"baseUrl"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&input) != nil {
 		Fail(w, "AutoDL 工作流参数格式错误")
 		return
 	}
-	var result any
-	var err error
-	if strings.TrimSpace(input.WorkflowID) == "" {
-		result, err = service.AutoDLWorkflows(input.BaseURL)
-	} else {
-		result, err = service.AutoDLWorkflowDetail(input.BaseURL, input.WorkflowID)
-	}
+	workflows, err := service.AutoDLWorkflows(input.BaseURL)
 	if err != nil {
 		Fail(w, err.Error())
 		return
 	}
-	OK(w, result)
+	OK(w, workflows)
 }
 
 func prepareAutoDLRequest(input aiProtocolRequest) (aiProtocolRequest, bool, error) {

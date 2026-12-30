@@ -16,7 +16,7 @@ import { createCanvasImageTask, requestImageQuestion, type CanvasImageTask } fro
 import { saveImageGenerationLogs } from "@/services/api/generation-logs";
 import { deleteUserWorkflow, draftUserWorkflow, fetchUserConfig, fetchUserWorkflows, saveUserWorkflow, type CreativeWorkflowRecord } from "@/services/api/user-config";
 import { deleteStoredImages, imageToDataUrl, uploadImage } from "@/services/image-storage";
-import { channelProtocolForConfig, defaultConfig, localChannelForActiveModel, normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { channelIdForActiveModel, defaultConfig, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
@@ -150,7 +150,7 @@ type ImageHistoryLog = {
     prompt: string;
     time: string;
     model: string;
-    config: WorkflowGenerationConfig & Partial<Pick<AiConfig, "channelMode" | "activeChannelId">>;
+    config: WorkflowGenerationConfig & Partial<Pick<AiConfig, "activeChannelId">>;
     references: ReferenceImage[];
     durationMs: number;
     successCount: number;
@@ -547,17 +547,12 @@ export function CreativeWorkflowWorkspace({
                 openConfigDialog(true);
                 return;
             }
-            const localChannel = effectiveConfig.channelMode === "local" ? localChannelForActiveModel(textConfig) : null;
             const referenceDataUrls = await Promise.all(agentReferences.map((image) => imageToDataUrl(image)));
             const result = await draftUserWorkflow<Partial<CreativeWorkflow>>(token, {
                 prompt: text,
                 scope: agentScope,
                 model: textModel,
-                channelId: textChannelId,
-                channelMode: effectiveConfig.channelMode,
-                protocol: channelProtocolForConfig(textConfig),
-                baseUrl: localChannel?.baseUrl,
-                apiKey: localChannel?.apiKey,
+                channelId: channelIdForActiveModel(textConfig),
                 references: referenceDataUrls.filter(Boolean),
             });
             setAgentDraft(normalizeAgentDraft(result.draft, effectiveConfig, agentScope));
@@ -762,7 +757,7 @@ export function CreativeWorkflowWorkspace({
                 id,
                 workflow,
                 prompt,
-                config: { ...taskConfig, channelMode: runConfig.channelMode, activeChannelId: runConfig.activeChannelId },
+                config: { ...taskConfig, activeChannelId: runConfig.activeChannelId },
                 model,
                 images: [],
                 durationMs: 0,
@@ -1671,10 +1666,6 @@ function createWorkflowSeriesConfig(config: AiConfig): WorkflowSeriesConfig {
 
 function describeModelSelection(config: AiConfig, modelName: string, channelId: string) {
     const selectedModel = modelName || "未选择模型";
-    if (config.channelMode === "local") {
-        const channel = localChannelForActiveModel({ ...config, model: selectedModel, activeChannelId: channelId });
-        return { channelName: channel?.name || "本地直连", modelName: selectedModel };
-    }
     const channel =
         config.publicChannels.find((item) => item.id === channelId && item.models?.includes(selectedModel)) ||
         config.publicChannels.find((item) => item.models?.includes(selectedModel)) ||
@@ -1866,16 +1857,14 @@ function resolveWorkflowRuntime(workflow: CreativeWorkflow, baseConfig: AiConfig
     const fallbackModel = baseConfig.imageModel || baseConfig.model;
     const fallbackChannelId = resolveWorkflowImageChannelId(baseConfig, fallbackModel, baseConfig.imageChannelId, baseConfig.activeChannelId);
     if (!workflowModel) return { model: fallbackModel, apiMode: baseConfig.apiMode, channelId: fallbackChannelId };
-    if (baseConfig.channelMode === "remote" && workflowModel !== fallbackModel && (!baseConfig.models.length || !baseConfig.models.includes(workflowModel))) {
+    if (workflowModel !== fallbackModel && (!baseConfig.models.length || !baseConfig.models.includes(workflowModel))) {
         return { model: fallbackModel, apiMode: baseConfig.apiMode, channelId: fallbackChannelId };
     }
     return { model: workflowModel, apiMode: workflow.config.apiMode || baseConfig.apiMode, channelId: resolveWorkflowImageChannelId(baseConfig, workflowModel, workflow.config.imageChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId) };
 }
 
 function resolveWorkflowImageChannelId(config: AiConfig, model: string, ...preferredIds: Array<string | undefined>) {
-    const channels = config.channelMode === "remote"
-        ? config.publicChannels.map((channel) => ({ id: channel.id || "", models: channel.models || [] }))
-        : normalizeLocalChannels(config).map((channel) => ({ id: channel.id, models: channel.models }));
+    const channels = config.publicChannels;
     for (const id of preferredIds) {
         const channelId = (id || "").trim();
         if (channelId && channels.some((channel) => channel.id === channelId && channel.models.includes(model))) return channelId;

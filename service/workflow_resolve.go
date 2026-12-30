@@ -34,19 +34,19 @@ func resolveWorkflowForUser(user model.AuthUser, ref WorkflowRef, requireEntry b
 	ownerScope, ownerID := ref.Scope, user.ID
 	switch ref.Scope {
 	case "system":
-		if requireEntry && !UserCanUseRemoteModelChannel(user) {
-			return ResolvedWorkflow{}, errors.New("无权使用系统工作流渠道")
-		}
 		settings, err := repository.GetSettings()
 		if err != nil {
 			return ResolvedWorkflow{}, err
 		}
-		if requireEntry && user.Role != model.UserRoleAdmin && len(settings.Public.ModelChannel.AvailableWorkflows) > 0 && !slices.Contains(settings.Public.ModelChannel.AvailableWorkflows, workflowBillingName(ref)) {
+		if allowed := uniqueModelNames(settings.Public.ModelChannel.AvailableWorkflows); requireEntry && len(allowed) > 0 && !slices.Contains(allowed, workflowBillingName(ref)) {
 			return ResolvedWorkflow{}, errors.New("这条工作流未公开")
 		}
 		channels = settings.Private.Channels
 		ownerID = "system"
 	case "personal":
+		if requireEntry {
+			return ResolvedWorkflow{}, errors.New("请选择后台公开的工作流")
+		}
 		stored, exists, err := repository.GetUserConfig(user.ID)
 		if err != nil {
 			return ResolvedWorkflow{}, err
@@ -87,31 +87,53 @@ func resolveWorkflowForUser(user model.AuthUser, ref WorkflowRef, requireEntry b
 		if !requireEntry {
 			return ResolvedWorkflow{Channel: channel, OwnerScope: ownerScope, OwnerID: ownerID}, nil
 		}
+		if err := validateWorkflowChannel(channel, ownerScope, ownerID); err != nil {
+			return ResolvedWorkflow{}, err
+		}
 		for _, entry := range channel.Workflows {
 			if entry.Kind != ref.Kind || entry.WorkflowID != ref.WorkflowID {
 				continue
 			}
-			if entry.Provider != channel.Protocol {
-				return ResolvedWorkflow{}, errors.New("工作流来源与渠道协议不匹配")
-			}
-			if !entry.Enabled {
-				return ResolvedWorkflow{}, errors.New("这条工作流已停用")
-			}
-			if entry.Capability != "image" && entry.Capability != "video" && entry.Capability != "audio" {
-				return ResolvedWorkflow{}, errors.New("工作流用途无效")
-			}
-			if channel.Protocol == "comfyui" {
-				if entry.Kind != "workflow" {
-					return ResolvedWorkflow{}, errors.New("ComfyUI 只支持 Workflow 类型")
-				}
-				bridge, err := repository.GetComfyBridge(channel.BridgeID)
-				if err != nil || !bridge.Enabled || bridge.OwnerScope != ownerScope || bridge.OwnerID != ownerID {
-					return ResolvedWorkflow{}, errors.New("ComfyUI Bridge 不存在或无权使用")
-				}
+			if err := validateWorkflowEntry(channel.Protocol, entry); err != nil {
+				return ResolvedWorkflow{}, err
 			}
 			return ResolvedWorkflow{Channel: channel, Entry: entry, OwnerScope: ownerScope, OwnerID: ownerID}, nil
 		}
 		return ResolvedWorkflow{}, errors.New("工作流不存在或已删除")
 	}
 	return ResolvedWorkflow{}, errors.New("工作流渠道不存在或已删除")
+}
+
+func validateWorkflowChannel(channel model.ModelChannel, ownerScope, ownerID string) error {
+	if !channel.Enabled {
+		return errors.New("工作流渠道已停用")
+	}
+	if channel.Protocol == "comfyui" {
+		bridge, err := repository.GetComfyBridge(channel.BridgeID)
+		if err != nil || !bridge.Enabled || bridge.OwnerScope != ownerScope || bridge.OwnerID != ownerID {
+			return errors.New("ComfyUI Bridge 不存在或无权使用")
+		}
+		return nil
+	}
+	if strings.TrimSpace(channel.APIKey) == "" {
+		return errors.New("RunningHub 积分 API Key 未配置")
+	}
+	_, err := runningHubBaseURL(channel.BaseURL)
+	return err
+}
+
+func validateWorkflowEntry(protocol string, entry model.WorkflowEntry) error {
+	if entry.Provider != protocol {
+		return errors.New("工作流来源与渠道协议不匹配")
+	}
+	if !entry.Enabled {
+		return errors.New("这条工作流已停用")
+	}
+	if entry.Capability != "image" && entry.Capability != "video" && entry.Capability != "audio" {
+		return errors.New("工作流用途无效")
+	}
+	if strings.TrimSpace(entry.WorkflowID) == "" || entry.Kind != "workflow" && (protocol != "runninghub" || entry.Kind != "app") {
+		return errors.New("工作流类型或 ID 无效")
+	}
+	return nil
 }

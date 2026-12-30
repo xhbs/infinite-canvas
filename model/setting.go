@@ -80,12 +80,12 @@ type WorkflowEntry struct {
 }
 
 type WorkflowSummary struct {
-	Provider   string  `json:"provider"`
-	Kind       string  `json:"kind"`
-	WorkflowID string  `json:"workflowId"`
-	Title      string  `json:"title"`
-	Capability string  `json:"capability"`
-	Enabled    bool    `json:"enabled"`
+	Provider   string `json:"provider"`
+	Kind       string `json:"kind"`
+	WorkflowID string `json:"workflowId"`
+	Title      string `json:"title"`
+	Capability string `json:"capability"`
+	Enabled    bool   `json:"enabled"`
 }
 
 // ModelCost 模型算力点配置。
@@ -97,18 +97,16 @@ type ModelCost struct {
 
 // PublicModelChannelSetting 公开模型渠道配置。
 type PublicModelChannelSetting struct {
-	AvailableModels        []string                 `json:"availableModels"`
-	AvailableWorkflows     []string                 `json:"availableWorkflows"`
-	ModelCosts             []ModelCost              `json:"modelCosts"`
-	Channels               []PublicModelChannelInfo `json:"channels"`
-	DefaultModel           string                   `json:"defaultModel"`
-	DefaultImageModel      string                   `json:"defaultImageModel"`
-	DefaultVideoModel      string                   `json:"defaultVideoModel"`
-	DefaultTextModel       string                   `json:"defaultTextModel"`
-	SystemPrompt           string                   `json:"systemPrompt"`
-	SystemPrompts          SystemPromptSetting      `json:"systemPrompts"`
-	AllowCustomChannel     *bool                    `json:"allowCustomChannel"`
-	AllowUserRemoteChannel *bool                    `json:"allowUserRemoteChannel"`
+	AvailableModels    []string                 `json:"availableModels"`
+	AvailableWorkflows []string                 `json:"availableWorkflows"`
+	ModelCosts         []ModelCost              `json:"modelCosts"`
+	Channels           []PublicModelChannelInfo `json:"channels"`
+	DefaultModel       string                   `json:"defaultModel"`
+	DefaultImageModel  string                   `json:"defaultImageModel"`
+	DefaultVideoModel  string                   `json:"defaultVideoModel"`
+	DefaultTextModel   string                   `json:"defaultTextModel"`
+	SystemPrompt       string                   `json:"systemPrompt"`
+	SystemPrompts      SystemPromptSetting      `json:"systemPrompts"`
 }
 
 type SystemPromptSetting struct {
@@ -122,14 +120,13 @@ type SystemPromptSetting struct {
 type PublicModelChannelInfo struct {
 	ParameterTranslationModels []string          `json:"parameterTranslationModels,omitempty"`
 	ID                         string            `json:"id"`
+	Provider                   string            `json:"provider,omitempty"`
 	Protocol                   string            `json:"protocol"`
 	Name                       string            `json:"name"`
-	BaseURL                    string            `json:"baseUrl"`
 	Models                     []string          `json:"models"`
 	Weight                     int               `json:"weight"`
 	Timeout                    int               `json:"timeout"`
 	Enabled                    bool              `json:"enabled"`
-	Remark                     string            `json:"remark"`
 	Workflows                  []WorkflowSummary `json:"workflows,omitempty"`
 
 	ModelCapabilities map[string]string `json:"modelCapabilities,omitempty"`
@@ -194,26 +191,26 @@ type PrivateStorageSetting struct {
 }
 
 type StorageProvider struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Type              string `json:"type"`
-	Endpoint          string `json:"endpoint"`
-	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
-	Region            string `json:"region"`
-	Bucket            string `json:"bucket"`
-	BucketInHost      bool   `json:"bucketInHost,omitempty"`
-	AccessKeyID       string `json:"accessKeyId"`
-	SecretAccessKey   string `json:"secretAccessKey"`
-	PublicBaseURL     string `json:"publicBaseUrl"`
-	PathPrefix        string `json:"pathPrefix"`
-	Username          string `json:"username"`
-	Password          string `json:"password"`
-	Weight            int    `json:"weight"`
-	Enabled           bool   `json:"enabled"`
-	OwnerUserID       string `json:"ownerUserId"`
-	CapacityBytes     int64  `json:"capacityBytes"`
-	CapacityCheckedAt string `json:"capacityCheckedAt"`
-	CapacityExceeded  bool   `json:"capacityExceeded"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	Type                string `json:"type"`
+	Endpoint            string `json:"endpoint"`
+	AllowPrivateNetwork bool   `json:"allowPrivateNetwork,omitempty"`
+	Region              string `json:"region"`
+	Bucket              string `json:"bucket"`
+	BucketInHost        bool   `json:"bucketInHost,omitempty"`
+	AccessKeyID         string `json:"accessKeyId"`
+	SecretAccessKey     string `json:"secretAccessKey"`
+	PublicBaseURL       string `json:"publicBaseUrl"`
+	PathPrefix          string `json:"pathPrefix"`
+	Username            string `json:"username"`
+	Password            string `json:"password"`
+	Weight              int    `json:"weight"`
+	Enabled             bool   `json:"enabled"`
+	OwnerUserID         string `json:"ownerUserId"`
+	CapacityBytes       int64  `json:"capacityBytes"`
+	CapacityCheckedAt   string `json:"capacityCheckedAt"`
+	CapacityExceeded    bool   `json:"capacityExceeded"`
 }
 
 type StorageCapacityCheckSetting struct {

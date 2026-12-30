@@ -12,7 +12,6 @@ import { videoResolutionOptions } from "@/components/video-settings-panel";
 import type { WorkflowChannelSettings } from "@/components/workflow/workflow-channel-pane";
 import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
 import { isWorkflowProtocol, modelChannelApiKeyUrls, modelChannelDefaultBaseUrls, modelChannelProtocolOptions } from "@/lib/model-channel";
-import { startTokenDanceOAuth } from "@/lib/tokendance-oauth";
 import { fetchAdminSettings, fetchChannelModels, measureAdminStorageProvider, saveAdminSettings, testChannelModel, type AdminModelChannel, type AdminModelCost, type AdminSettings, type AdminStorageProvider } from "@/services/api/admin";
 import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
@@ -49,8 +48,6 @@ const emptySettings: AdminSettings = {
             defaultTextModel: "",
             systemPrompt: "",
             systemPrompts: { image: "", video: "", text: "", workflow: "", workflowAgent: "" },
-            allowCustomChannel: true,
-            allowUserRemoteChannel: false,
         },
         auth: { allowRegister: true, linuxDo: { enabled: false } },
         storage: { mode: "local_indexeddb", allowUserProvider: false },
@@ -98,7 +95,7 @@ export default function AdminSettingsPage() {
     const storageProviders = Form.useWatch(["private", "storage", "providers"], form) || [];
     const channelProtocol = Form.useWatch("protocol", channelForm);
     const channelBaseUrl = Form.useWatch("baseUrl", channelForm);
-    const modelLabel = useAutoDLWorkflowNames([...channels, { protocol: channelProtocol, baseUrl: channelBaseUrl }]);
+    const modelLabel = useAutoDLWorkflowNames([...channels, { protocol: channelProtocol, baseUrl: channelBaseUrl }], token);
     const publicModelLabel = (model: string) => modelLabel(model, channels.find((channel) => channel.protocol === "autodl" && channel.models.includes(model)));
     const channelApiKeyUrl = channelProtocol ? modelChannelApiKeyUrls[channelProtocol] : undefined;
     const channelModels = useMemo(() => collectChannelModels(channels), [channels]);
@@ -131,39 +128,6 @@ export default function AdminSettingsPage() {
     useEffect(() => {
         void loadSettings();
     }, [token]);
-
-    useEffect(() => {
-        if (!token) return;
-        const url = new URL(window.location.href);
-        const flow = url.searchParams.get("tokendance_oauth");
-        const storageKey = flow ? `tokendance:oauth-result:${flow}` : "";
-        const raw = storageKey ? sessionStorage.getItem(storageKey) : null;
-        if (!raw) return;
-
-        try {
-            const result = JSON.parse(raw) as {
-                key?: string;
-                draft?: Partial<AdminModelChannel>;
-                editingChannelIndex?: number | null;
-            };
-            if (!result.key || !result.draft) throw new Error("TokenDance 授权结果不完整");
-
-            const channel = normalizeChannel({ ...result.draft, apiKey: result.key });
-            setActiveTab("private");
-            setEditingChannelIndex(typeof result.editingChannelIndex === "number" ? result.editingChannelIndex : null);
-            channelForm.setFieldsValue(channel);
-            setWorkflowChannelDraft(channel);
-            setIsChannelDrawerOpen(true);
-            rememberModels(channel.models);
-            message.success("TokenDance 登录成功，API Key 已填入");
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "TokenDance 授权结果读取失败");
-        } finally {
-            sessionStorage.removeItem(storageKey);
-            url.searchParams.delete("tokendance_oauth");
-            window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-        }
-    }, [channelForm, message, token]);
 
     const changeTab = (nextTab: SettingsTabKey) => {
         setActiveTab(nextTab);
@@ -245,14 +209,6 @@ export default function AdminSettingsPage() {
         setIsChannelDrawerOpen(false);
         setEditingChannelIndex(null);
         channelForm.resetFields();
-    };
-
-    const loginTokenDance = () => {
-        void startTokenDanceOAuth({
-            target: "admin",
-            draft: channelForm.getFieldsValue(true) as unknown as Record<string, unknown>,
-            editingChannelIndex,
-        }).catch((error) => message.error(error instanceof Error ? error.message : "TokenDance 登录失败"));
     };
 
     const saveChannel = async () => {
@@ -509,16 +465,6 @@ export default function AdminSettingsPage() {
                                         </Row>
                                         <Form.Item name={["public", "modelChannel", "systemPrompt"]} hidden>
                                             <Input />
-                                        </Form.Item>
-                                    </Col>
-                                    <Col span={24}>
-                                        <Form.Item name={["public", "modelChannel", "allowCustomChannel"]} label="是否允许用户自定义渠道" extra="开启后，前端可提供用户自定义 baseUrl 直连模式" valuePropName="checked">
-                                            <Switch />
-                                        </Form.Item>
-                                    </Col>
-                                    <Col span={24}>
-                                        <Form.Item name={["public", "modelChannel", "allowUserRemoteChannel"]} label="是否允许普通用户使用云端渠道" extra="关闭后，普通用户只能使用本地直连；管理员仍可使用云端渠道" valuePropName="checked">
-                                            <Switch />
                                         </Form.Item>
                                     </Col>
                                     <Col span={24}>
@@ -1012,16 +958,15 @@ export default function AdminSettingsPage() {
                                     label={
                                         <span className="relative inline-flex items-center">
                                             接口地址
-                                            {channelProtocol === "tokendance" || channelApiKeyUrl ? (
+                                            {channelApiKeyUrl ? (
                                                 <span className="absolute left-full top-1/2 ml-2 -translate-y-1/2 whitespace-nowrap">
                                                     <Button
                                                         type="primary"
                                                         size="small"
-                                                        href={channelProtocol === "tokendance" ? undefined : channelApiKeyUrl}
-                                                        target={channelProtocol === "tokendance" ? undefined : "_blank"}
-                                                        onClick={channelProtocol === "tokendance" ? () => void loginTokenDance() : undefined}
+                                                        href={channelApiKeyUrl}
+                                                        target="_blank"
                                                     >
-                                                        {channelProtocol === "tokendance" ? "登录" : "获取 API Key"}
+                                                        获取 API Key
                                                     </Button>
                                                 </span>
                                             ) : null}
@@ -1082,6 +1027,7 @@ export default function AdminSettingsPage() {
                 </Drawer>
                 {isModelSelectorOpen ? (
                     <ChannelModelSelectorModal
+                        token={token}
                         channel={channelForm.getFieldsValue(true)}
                         parameterTranslation={channelForm.getFieldValue("parameterTranslation") || ""}
                         models={channelForm.getFieldValue("models") || []}

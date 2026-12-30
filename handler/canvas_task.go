@@ -80,7 +80,7 @@ func CreateCanvasImageTask(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "缺少模型渠道")
 		return
 	}
-	channel, resolvedUserChannelID, err := selectAIRequestChannel(user, modelName, channelID, userChannelID, true)
+	channel, resolvedUserChannelID, err := selectAIRequestChannel(r, user, modelName, channelID, true)
 	if err != nil {
 		log.Printf("canvas image task select channel failed: model=%s err=%v", modelName, err)
 		failAIChannelSelect(w, err, "AI 接口请求失败")
@@ -215,7 +215,7 @@ func CreateCanvasAudioTask(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "缺少模型渠道")
 		return
 	}
-	channel, resolvedUserChannelID, err := selectAIRequestChannel(user, modelName, channelID, userChannelID, true)
+	channel, resolvedUserChannelID, err := selectAIRequestChannel(r, user, modelName, channelID, true)
 	if err != nil {
 		log.Printf("canvas audio task select channel failed: model=%s err=%v", modelName, err)
 		failAIChannelSelect(w, err, "AI 接口请求失败")
@@ -446,6 +446,7 @@ func executeCanvasAIRequest(ctx context.Context, user model.AuthUser, endpoint s
 		request.Header.Set("Content-Type", contentType)
 	}
 	if strings.TrimSpace(userChannelID) != "" {
+		request = request.WithContext(context.WithValue(request.Context(), savedAIRequestChannelKey{}, true))
 		request.Header.Set(userModelChannelHeader, userChannelID)
 	} else if strings.TrimSpace(channelID) != "" {
 		request.Header.Set("X-Model-Channel-ID", channelID)

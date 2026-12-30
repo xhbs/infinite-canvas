@@ -1,11 +1,9 @@
 import { apiDelete, apiGet, apiPost } from "@/services/api/request";
 import type { AiConfig } from "@/stores/use-config-store";
-import type { WorkflowChannelData } from "@/lib/workflow-channel";
-import type { ChannelTranslation } from "@/lib/channel-parameter-translation";
 import { toProviderPayload, type UserS3StorageProvider, type UserStorageProvider, type UserWebDAVStorageProvider } from "@/services/image-storage";
 
 export type UserConfigPayload = {
-    modelConfig?: Partial<AiConfig> & { workflowChannels?: WorkflowChannelData[]; channelTranslations?: ChannelTranslation[] };
+    modelConfig?: Partial<AiConfig>;
     storageProvider?: {
         s3?: Partial<UserS3StorageProvider>;
         webdav?: Partial<UserWebDAVStorageProvider>;
@@ -31,8 +29,9 @@ export async function fetchUserConfig(token: string) {
     return apiGet<UserConfigPayload>("/api/v1/user-config", undefined, token);
 }
 
-export async function syncUserModelConfig(token: string, config: AiConfig, workflowChannels?: WorkflowChannelData[], channelTranslations?: ChannelTranslation[]) {
-    return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config: { ...config, ...(workflowChannels === undefined ? {} : { workflowChannels }), ...(channelTranslations === undefined ? {} : { channelTranslations }) } }, token);
+export async function syncUserModelConfig(token: string, config: AiConfig) {
+    const { publicChannels, models, imageModels, videoModels, textModels, audioModels, systemPrompts, aiLogContext, ...preferences } = config;
+    return apiPost<UserConfigPayload>("/api/v1/user-config/model", { config: preferences }, token);
 }
 
 export type UserStorageProviders = {
@@ -108,10 +107,6 @@ export async function draftUserWorkflow<T>(
         scope: "private" | "public";
         model?: string;
         channelId?: string;
-        channelMode?: "remote" | "local";
-        protocol?: string;
-        baseUrl?: string;
-        apiKey?: string;
         references?: string[];
     },
 ) {

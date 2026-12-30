@@ -5,7 +5,7 @@ import { Carousel, type GetRef } from "antd";
 import { Megaphone, X } from "lucide-react";
 
 const ANNOUNCEMENTS = [
-    <><Megaphone className="mr-2 inline-block size-[18px] align-middle text-[var(--brand-accent)]" />TokenDance X 百亿 Token 补贴，一键登录即可接入，SD 2 Mini 低至 0.09元/秒 <a href="https://tokendance.space/" target="_blank" rel="noopener" className="whitespace-nowrap text-[var(--brand-accent)] underline-offset-4 hover:underline">查看详情</a></>,
+    <><Megaphone className="mr-2 inline-block size-[18px] align-middle text-[var(--brand-accent)]" />TokenDance X 百亿 Token 补贴，由管理员配置渠道后即可使用，SD 2 Mini 低至 0.09元/秒 <a href="https://tokendance.space/" target="_blank" rel="noopener" className="whitespace-nowrap text-[var(--brand-accent)] underline-offset-4 hover:underline">查看详情</a></>,
     <><Megaphone className="mr-2 inline-block size-[18px] align-middle text-[var(--brand-accent)]" />无限画布现已支持 RunningHub X ComfyUI 工作流</>,
     <><Megaphone className="mr-2 inline-block size-[18px] align-middle text-[var(--brand-accent)]" />微信交流群现已开放 <a href="https://qr.tdeh.uk/ai" target="_blank" rel="noopener" className="whitespace-nowrap text-[var(--brand-accent)] underline-offset-4 hover:underline">扫码加入</a></>,
 ];

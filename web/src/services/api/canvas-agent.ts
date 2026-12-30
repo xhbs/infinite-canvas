@@ -632,7 +632,7 @@ async function readResponsePayload<T extends object>(response: Response) {
 }
 
 export function canvasAgentTokenCalibrationKey(config: AiConfig) {
-    return `${config.apiMode}:${isGeminiConfig(config) ? "gemini" : "openai"}:${config.baseUrl}:${config.model}`;
+    return `${config.apiMode}:${isGeminiConfig(config) ? "gemini" : "openai"}:${config.activeChannelId}:${config.model}`;
 }
 
 function hasImageContent(messages: CanvasAgentProtocolMessage[]) {

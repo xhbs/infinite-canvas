@@ -197,7 +197,7 @@ func SaveCurrentUserStorageProvider(ctx context.Context, incoming UserStoragePro
 	}
 	config.StorageProvider = string(raw)
 	config.UpdatedAt = current
-	if _, err := repository.SaveUserConfig(config); err != nil {
+	if _, err := repository.SaveUserConfig(config, "storage_provider"); err != nil {
 		return UserConfigPayload{}, err
 	}
 	return CurrentUserConfig(ctx)

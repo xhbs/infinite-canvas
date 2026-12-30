@@ -1,8 +1,6 @@
 import { readFileAsDataUrl } from "@/lib/image-utils";
-import { translationPrograms, type TranslationVariables } from "@/lib/channel-parameter-translation";
-import { channelIdForActiveModel, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
-import { useChannelTranslationStore } from "@/stores/use-channel-translation-store";
-import { useUserStore } from "@/stores/use-user-store";
+import { type TranslationVariables } from "@/lib/channel-parameter-translation";
+import { channelForActiveModel, type AiConfig } from "@/stores/use-config-store";
 export type TranslationInput = { kind: "image" | "video" | "audio"; variables: TranslationVariables };
 export type MatchedTranslation = { channelId: string; source: string; timeout: number; accountProxy: boolean };
 export type TranslationResult = { status: string; progress: number; taskIds?: string[]; urls: string[]; storageKey?: string; responseBody?: unknown };
@@ -29,16 +27,10 @@ export function normalizeTranslationAspectRatio(value: string) {
 }
 
 export async function findParameterTranslation(config: AiConfig): Promise<MatchedTranslation | null> {
-    const { user } = useUserStore.getState();
-    const channelId = config.channelMode === "remote" ? channelIdForActiveModel(config) : localChannelForActiveModel(config)?.id || "";
-    if (!channelId) return null;
-    if (config.channelMode === "remote") {
-        const channel = config.publicChannels.find((item) => item.id === channelId);
-        return channel?.parameterTranslationModels?.includes(config.model) ? { channelId, source: "", timeout: channel.timeout || 600, accountProxy: true } : null;
-    }
-    const source = (await useChannelTranslationStore.getState().load(user?.id || "guest"))[channelId];
-    if (!source?.trim() || !(await translationPrograms(source))[config.model]) return null;
-    return { channelId, source, timeout: Number(config.timeout) || 600, accountProxy: true };
+    const channel = channelForActiveModel(config);
+    return channel?.id && channel.parameterTranslationModels?.includes(config.model)
+        ? { channelId: channel.id, source: "", timeout: channel.timeout || 600, accountProxy: true }
+        : null;
 }
 
 export function translationBody(config: AiConfig, input: TranslationInput) {

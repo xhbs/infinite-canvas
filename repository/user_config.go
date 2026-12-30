@@ -6,6 +6,7 @@ import (
 
 	"github.com/tigerowo/infinite-canvas/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func userConfigTimestamp() string {
@@ -29,12 +30,21 @@ func GetUserConfig(userID string) (model.UserConfig, bool, error) {
 	return config, true, nil
 }
 
-func SaveUserConfig(config model.UserConfig) (model.UserConfig, error) {
+func SaveUserConfig(config model.UserConfig, columns ...string) (model.UserConfig, error) {
 	db, err := DB()
 	if err != nil {
 		return config, err
 	}
 
 	config.UpdatedAt = userConfigTimestamp()
-	return config, db.Save(&config).Error
+	if len(columns) == 0 {
+		return config, db.Save(&config).Error
+	}
+	if config.CreatedAt == "" {
+		config.CreatedAt = config.UpdatedAt
+	}
+	return config, db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}},
+		DoUpdates: clause.AssignmentColumns(append(columns, "updated_at")),
+	}).Create(&config).Error
 }

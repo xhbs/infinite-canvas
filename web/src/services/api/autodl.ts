@@ -16,10 +16,14 @@ export type AutoDLWorkflow = {
     input_rules?: Record<string, AutoDLInputRule>;
 };
 
-export function fetchAutoDLWorkflows(baseUrl: string) {
-    return apiPost<AutoDLWorkflow[]>("/api/ai/autodl/workflows", { baseUrl }, accountToken());
+export function fetchAutoDLWorkflows(channelId: string) {
+    return apiPost<AutoDLWorkflow[]>("/api/ai/autodl/workflows", { channelId }, accountToken());
 }
 
-export function fetchAutoDLWorkflow(baseUrl: string, workflowId: string) {
-    return apiPost<AutoDLWorkflow>("/api/ai/autodl/workflows", { baseUrl, workflowId }, accountToken());
+export function fetchAutoDLWorkflow(channelId: string, workflowId: string) {
+    return apiPost<AutoDLWorkflow>("/api/ai/autodl/workflows", { channelId, workflowId }, accountToken());
+}
+
+export function fetchAdminAutoDLWorkflows(token: string, baseUrl: string) {
+    return apiPost<AutoDLWorkflow[]>("/api/admin/settings/autodl/workflows", { baseUrl }, token);
 }

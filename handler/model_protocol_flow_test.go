@@ -129,6 +129,9 @@ func TestModelProtocolChannelFlow(t *testing.T) {
 			request.Header.Set(userModelChannelHeader, localID)
 			request.Header.Set("X-Client-Video-Task-ID", taskID)
 			request = request.WithContext(service.WithUser(request.Context(), model.PublicUser(user)))
+			if test.local {
+				request = request.WithContext(context.WithValue(request.Context(), savedAIRequestChannelKey{}, true))
+			}
 			writer := httptest.NewRecorder()
 			switch test.endpoint {
 			case "/chat/completions":
