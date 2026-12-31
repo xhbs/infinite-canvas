@@ -29,7 +29,9 @@ description: 业务接口统一响应结构与前端处理约定
 - `POST /api/v1/canvas/projects` 接收 `{ data: CanvasProject, expectedUpdatedAt: string }`。新建传空字符串；更新传上次读取/保存成功返回的 `updatedAt`。后端生成新的 `updatedAt`，并原子校验旧版本后写入。
 - 版本不符、记录已删除或旧客户端未提供版本时，返回 HTTP 409 和 `{ code: 1, data: null, msg }`，不会覆盖数据库。前端保留页面内尚未保存的修改，提示先导出或主动读取最新版本。
 - 删除通过 `POST /api/v1/canvas/projects/delete`，界面等服务器成功后移除项目。原 `/api/v1/canvas/projects/sync` 批量合并入口已移除。
-- 页面打开、重新聚焦和每 3 秒读取最新项目；有未保存修改的画布不被后台读取替换。网络失败显示重试入口，关闭页面时对未完成的保存提示确认。
+- 网页使用与画布读取相同的登录凭据订阅 `GET /api/v1/canvas/events`。SSE 连接建立后收到 `ready`，当前账号的画布变更通过 `change` 发送 `{ projectId, updatedAt }`，服务端每 15 秒发送一次心跳。
+- `GET /api/v1/canvas/versions` 返回当前账号可见画布的 `{ id, updatedAt }[]`。可传 `projectId` 只查询一张画布，已删除或不可见的画布返回空列表。网页在连接建立和重连时核对版本，推送不可用时前台页面每 3 秒检查一次，只补读变更的项目。
+- 页面打开和重新聚焦时读取项目列表。后台同步保留本页未保存的修改，关闭页面时对未完成的保存提示确认。
 
 ## 本机素材存储
 

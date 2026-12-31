@@ -16,6 +16,7 @@ import { CanvasDeleteProjectsDialog } from "./components/canvas-delete-projects-
 import { CanvasProjectCard } from "./components/canvas-project-card";
 import type { CanvasExportFile } from "./export-types";
 import { saveCanvasProjectsNow, useCanvasStore } from "./stores/use-canvas-store";
+import { useCanvasEvents } from "./stores/use-canvas-events";
 import { useCanvasUiStore } from "./stores/use-canvas-ui-store";
 import { exportCanvasProjects } from "./utils/canvas-export";
 
@@ -24,6 +25,7 @@ export default function CanvasPage() {
     const router = useRouter();
     const inputRef = useRef<HTMLInputElement>(null);
     const hydrated = useCanvasStore((state) => state.hydrated);
+    useCanvasEvents();
     const projects = useCanvasStore((state) => state.projects);
     const createProject = useCanvasStore((state) => state.createProject);
     const importProject = useCanvasStore((state) => state.importProject);

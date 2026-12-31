@@ -1,5 +1,5 @@
 import type { CanvasProject } from "@/app/(user)/canvas/stores/use-canvas-store";
-import { apiGet, apiPost } from "@/services/api/request";
+import { apiGet, apiPost, authHeaders } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 import { serverCanvasHeaders } from "@/services/api/canvas-context";
 
@@ -7,8 +7,43 @@ export async function listCanvasProjects(token: string) {
     return apiGet<CanvasProject[]>("/api/v1/canvas/projects", undefined, token);
 }
 
-export async function getCanvasProject(token: string, projectId: string) {
-    return apiGet<CanvasProject>(`/api/v1/canvas/projects/${encodeURIComponent(projectId)}`, undefined, token);
+export async function getCanvasProject(token: string, projectId: string, signal?: AbortSignal) {
+    return apiGet<CanvasProject>(`/api/v1/canvas/projects/${encodeURIComponent(projectId)}`, undefined, token, signal);
+}
+
+export function getCanvasVersions(token: string, projectId: string | undefined, signal: AbortSignal) {
+    return apiGet<Pick<CanvasProject, "id" | "updatedAt">[]>("/api/v1/canvas/versions", { projectId }, token, signal);
+}
+
+type CanvasEvent = "ready" | "heartbeat" | { projectId: string; updatedAt: string };
+
+export async function* readCanvasEvents(token: string, signal: AbortSignal): AsyncGenerator<CanvasEvent> {
+    const response = await fetch("/api/v1/canvas/events", {
+        headers: { ...authHeaders(token), Accept: "text/event-stream" },
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+    });
+    if (!response.ok || !response.body || !response.headers.get("Content-Type")?.includes("text/event-stream")) throw new Error("画布事件连接失败");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        const messages = (buffer + decoder.decode(value, { stream: true })).split(/\r?\n\r?\n/);
+        buffer = messages.pop() || "";
+        for (const message of messages) {
+            if (message.startsWith(":")) yield "heartbeat";
+            const event = message.match(/^event:\s*(.+)$/m)?.[1];
+            if (event === "ready") yield "ready";
+            if (event !== "change") continue;
+            const data = message.match(/^data:\s*(.+)$/m)?.[1];
+            if (!data) continue;
+            const change = JSON.parse(data);
+            if (typeof change?.projectId === "string" && typeof change.updatedAt === "string") yield change;
+        }
+    }
 }
 
 export const videoTaskFields = [

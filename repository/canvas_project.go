@@ -26,6 +26,21 @@ func ListUserCanvasProjects(userID string) ([]model.CanvasProject, error) {
 var ErrCanvasProjectConflict = errors.New("画布已更新或删除，请读取最新版本")
 var ErrCanvasProjectNotFound = errors.New("画布项目不存在或已删除")
 
+func ListCanvasProjectVersions(userID, projectID string) ([]model.CanvasProjectVersion, error) {
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	query := db.Model(&model.CanvasProject{}).Select("id", "updated_at").
+		Where("user_id = ? AND deleted_at = ''", userID)
+	if projectID != "" {
+		query = query.Where("id = ?", projectID)
+	}
+	var versions []model.CanvasProjectVersion
+	err = query.Find(&versions).Error
+	return versions, err
+}
+
 func activeCanvasProject(db *gorm.DB, userID, projectID string) *gorm.DB {
 	return db.Where("user_id = ? AND id = ? AND deleted_at = ''", strings.TrimSpace(userID), strings.TrimSpace(projectID))
 }

@@ -424,7 +424,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     const appliedViewportRef = useRef<CanvasProject["viewport"] | null>(null);
     const appliedPanelsRef = useRef<Pick<CanvasProject, "sidePanel" | "agentPanel"> | null>(null);
     const hydrated = useCanvasStore((state) => state.hydrated);
-    useCanvasEvents(projectId, hydrated);
+    useCanvasEvents(projectId);
     const createProject = useCanvasStore((state) => state.createProject);
     const openProject = useCanvasStore((state) => state.openProject);
     const updateProject = useCanvasStore((state) => state.updateProject);
@@ -894,6 +894,8 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             setHistoryState({ canUndo: false, canRedo: false });
             void hydrateCanvasImages(project.nodes).then((restored) => {
                 if (!active || nodesRef.current !== project.nodes) return;
+                // 恢复素材仍属于同一次远端更新，避免把它记成用户可撤销的操作。
+                if (lastHistoryRef.current?.nodes === project.nodes) lastHistoryRef.current = { ...lastHistoryRef.current, nodes: restored };
                 appliedCanvasRef.current = { ...appliedCanvasRef.current, nodes: restored };
                 nodesRef.current = restored;
                 setNodes(restored);

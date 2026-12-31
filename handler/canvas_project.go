@@ -8,6 +8,16 @@ import (
 	"github.com/tigerowo/infinite-canvas/service"
 )
 
+func CanvasProjectVersions(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	versions, err := service.CurrentUserCanvasVersions(r.Context(), r.URL.Query().Get("projectId"))
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, versions)
+}
+
 func UserCanvasProjects(w http.ResponseWriter, r *http.Request) {
 	projects, err := service.CurrentUserCanvasProjects(r.Context())
 	if err != nil {

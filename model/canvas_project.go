@@ -1,5 +1,10 @@
 package model
 
+type CanvasProjectVersion struct {
+	ID        string `json:"id"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
 type CanvasProject struct {
 	UserID      string `json:"userId" gorm:"primaryKey;index:idx_canvas_projects_user_deleted_updated,priority:1"`
 	ID          string `json:"id" gorm:"primaryKey"`

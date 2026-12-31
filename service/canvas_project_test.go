@@ -76,12 +76,27 @@ func TestCanvasProjectDatabaseVersions(t *testing.T) {
 	if _, err := SaveCurrentUserCanvasProject(context.Background(), raw, ""); err == nil {
 		t.Fatal("anonymous write accepted")
 	}
-	if err := DeleteCurrentUserCanvasProjects(owner, []string{"canvas"}); err != nil {
-		t.Fatal(err)
-	}
 	var latest canvasProjectMetadata
 	if err := json.Unmarshal(updated, &latest); err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range []string{"", "canvas"} {
+		versions, err := CurrentUserCanvasVersions(owner, id)
+		if err != nil || len(versions) != 1 || versions[0].ID != "canvas" || versions[0].UpdatedAt != latest.UpdatedAt {
+			t.Fatalf("canvas versions for %q: %v, %v", id, versions, err)
+		}
+	}
+	if versions, err := CurrentUserCanvasVersions(owner, "absent"); err != nil || len(versions) != 0 {
+		t.Fatalf("unrelated project version returned: %v, %v", versions, err)
+	}
+	if versions, err := CurrentUserCanvasVersions(other, "canvas"); err != nil || len(versions) != 0 {
+		t.Fatalf("cross-account version read: %v, %v", versions, err)
+	}
+	if err := DeleteCurrentUserCanvasProjects(owner, []string{"canvas"}); err != nil {
+		t.Fatal(err)
+	}
+	if versions, err := CurrentUserCanvasVersions(owner, ""); err != nil || len(versions) != 0 {
+		t.Fatalf("deleted version returned: %v, %v", versions, err)
 	}
 	for _, version := range []string{"", first.UpdatedAt, latest.UpdatedAt} {
 		if _, err := SaveCurrentUserCanvasProject(owner, raw, version); !errors.Is(err, ErrCanvasProjectConflict) {

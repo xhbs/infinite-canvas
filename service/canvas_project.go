@@ -122,6 +122,14 @@ func canvasProjectData(
 	return result
 }
 
+func CurrentUserCanvasVersions(ctx context.Context, projectID string) ([]model.CanvasProjectVersion, error) {
+	user, ok := UserFromContext(ctx)
+	if !ok || user.ID == "" {
+		return nil, errors.New("请先登录")
+	}
+	return repository.ListCanvasProjectVersions(user.ID, strings.TrimSpace(projectID))
+}
+
 func CurrentUserCanvasProjects(
 	ctx context.Context,
 ) ([]json.RawMessage, error) {

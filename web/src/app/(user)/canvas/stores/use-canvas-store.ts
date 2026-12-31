@@ -47,7 +47,7 @@ type CanvasStore = {
     saveStatus: Record<string, CanvasSaveStatus>;
     loadProjects: (token: string) => Promise<void>;
     reset: () => void;
-    reloadProject: (id: string, background?: boolean) => Promise<void>;
+    reloadProject: (id: string, background?: boolean, signal?: AbortSignal) => Promise<void>;
     createProject: (title?: string, options?: { agentConfig?: CanvasAgentConfig; pendingAgentRequest?: CanvasPendingAgentRequest }) => string;
     importProject: (project: Partial<CanvasProject>) => string;
     openProject: (id: string) => CanvasProject | null;
@@ -255,13 +255,13 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         void request.finally(() => { if (loading === request) loading = null; }).catch(() => undefined);
         return request;
     },
-    reloadProject: async (id, background = false) => {
+    reloadProject: async (id, background = false, signal) => {
         const baseline = get().openProject(id);
         const token = requireAccount();
         const epoch = generation;
         let project: CanvasProject | null = null;
         try {
-            project = await getCanvasProject(token, id);
+            project = await getCanvasProject(token, id, signal);
         } catch (error) {
             if (!(error instanceof ApiError) || error.status !== 404) throw error;
         }
@@ -279,7 +279,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
             }
             return;
         }
-        if (background && project && project.updatedAt === baseline?.updatedAt) return;
+        if (background && project?.updatedAt === baseline?.updatedAt) return;
         if (savingProjects.has(id) || commitQueues.has(id) || deletingProjects.has(id)) throw new Error("画布正在保存，请稍后再同步");
         cancelSave(id);
         writeSequence++;
@@ -287,7 +287,9 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         else versions.delete(id);
         const saveStatus = { ...get().saveStatus };
         delete saveStatus[id];
-        set({ projects: get().projects.flatMap((item) => item.id === id ? project ? [project] : [] : [item]), saveStatus });
+        const projects = get().projects.flatMap((item) => item.id === id ? project ? [project] : [] : [item]);
+        if (project && !baseline) projects.unshift(project);
+        set({ projects, saveStatus });
         publishProject(id, project);
     },
     createProject: (title = "未命名画布", options) => get().importProject({ title, autoTitlePending: true, agentConfig: options?.agentConfig, pendingAgentRequest: options?.pendingAgentRequest, agentPanel: options?.pendingAgentRequest ? { ...DEFAULT_CANVAS_AGENT_PANEL, open: true } : DEFAULT_CANVAS_AGENT_PANEL }),

@@ -16,7 +16,14 @@ function databaseSave(_token, project, expected) {
     remote = [...remote.filter((item) => item.id !== saved.id), saved];
     return Promise.resolve(copy(saved));
 }
-mock.module("@/services/api/canvas-tasks", () => ({ listCanvasProjects: (...args) => api.list(...args), saveCanvasProject: (...args) => api.save(...args), deleteCanvasProjects: (...args) => api.remove(...args) }));
+const { taskFieldsFor, readCanvasEvents } = await import("@/services/api/canvas-tasks");
+mock.module("@/services/api/canvas-tasks", () => ({
+    taskFieldsFor,
+    getCanvasProject: (...args) => api.get(...args),
+    listCanvasProjects: (...args) => api.list(...args),
+    saveCanvasProject: (...args) => api.save(...args),
+    deleteCanvasProjects: (...args) => api.remove(...args),
+}));
 mock.module("@/stores/use-user-store", () => ({ useUserStore: { getState: () => ({ token }) } }));
 mock.module("@/services/image-storage", () => ({ deleteImagePreviews: async () => {} }));
 mock.module("../agent/agent-session-storage", () => ({ deleteAgentSessions: async () => {}, saveAgentSessions: async () => {} }));
@@ -26,6 +33,11 @@ const state = () => useCanvasStore.getState();
 beforeEach(async () => {
     state().reset(); token = "owner"; writes = 0; revision = 0; remote = [fixture()];
     api.list = async () => copy(remote);
+    api.get = async (_token, id) => {
+        const project = remote.find((item) => item.id === id);
+        if (!project) throw new ApiError("画布已删除", 404);
+        return copy(project);
+    };
     api.save = databaseSave;
     api.remove = async (ids) => { remote = remote.filter((item) => !ids.includes(item.id)); };
     await state().loadProjects(token);
@@ -40,6 +52,49 @@ test("reads database only and refreshes nodes without writing them back", async 
     expect(writes).toBe(0);
     expect(hasUnsavedCanvasProjects()).toBe(false);
 });
+test("canvas events use the project login token and handle frames split across chunks", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetchEvents = mock(() => new Response(new ReadableStream({
+        start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(encoder.encode('event: ready\r\ndata: {}\r'));
+            controller.enqueue(encoder.encode('\n\r\nevent: change\ndata: {"projectId":"canvas","updatedAt":"v1"}\n\n'));
+            controller.close();
+        },
+    }), { headers: { "Content-Type": "text/event-stream" } }));
+    globalThis.fetch = fetchEvents;
+    try {
+        const events = [];
+        for await (const event of readCanvasEvents(token, new AbortController().signal)) events.push(event);
+        const [url, options] = fetchEvents.mock.calls[0];
+        expect(url).toBe("/api/v1/canvas/events");
+        expect(options.headers.Authorization).toBe(`Bearer ${token}`);
+        expect(options.credentials).toBe("same-origin");
+        expect(events).toEqual(["ready", { projectId: "canvas", updatedAt: "v1" }]);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+test("background sync adds, updates and removes MCP projects without saving", async () => {
+    remote.push({ ...fixture(), id: "mcp" });
+    await state().reloadProject("mcp", true);
+    expect(state().projects.map(({ id }) => id)).toEqual(["mcp", "canvas"]);
+    remote[1] = { ...remote[1], updatedAt: "v1", nodes: [{ id: "script" }] };
+    await state().reloadProject("mcp", true);
+    expect(state().openProject("mcp").nodes).toEqual([{ id: "script" }]);
+    remote.pop();
+    await state().reloadProject("mcp", true);
+    expect(state().projects.map(({ id }) => id)).toEqual(["canvas"]);
+    expect(writes).toBe(0);
+});
+test("a delayed background snapshot cannot overwrite an edit made during the read", async () => {
+    remote[0].updatedAt = "v1";
+    const reading = state().reloadProject("canvas", true);
+    state().updateProject("canvas", { title: "正在编辑" });
+    await expect(reading).rejects.toThrow("画布同步期间发生了改动");
+    expect(state().openProject("canvas").title).toBe("正在编辑");
+    expect(hasUnsavedCanvasProjects()).toBe(true);
+});
 test("creates and saves nodes to the database", async () => {
     const id = state().createProject("新画布");
     state().updateProject(id, { nodes: [{ id: "new-node" }] });
@@ -52,6 +107,8 @@ test("rejects an old page, keeps its edits in memory, and reloads explicitly", a
     remote[0] = { ...fixture(), updatedAt: "tablet", nodes: [{ id: "tablet" }] };
     await expect(saveCanvasProjectsNow(token)).rejects.toThrow("版本冲突");
     expect(state().saveStatus.canvas.state).toBe("conflict");
+    await state().reloadProject("canvas", true);
+    expect(state().openProject("canvas").nodes[0].id).toBe("desktop");
     await state().loadProjects(token);
     expect(state().openProject("canvas").nodes[0].id).toBe("desktop");
     expect(remote[0].nodes[0].id).toBe("tablet");
