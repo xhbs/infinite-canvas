@@ -74,24 +74,7 @@ export function ConnectionPath({
                         filter: "drop-shadow(0 0 5px var(--canvas-blue))",
                     }}
                 />
-            ) : (
-                <path
-                    className="canvas-conn-flow"
-                    d={pathD}
-                    stroke="var(--canvas-ice)"
-                    strokeWidth={1.5}
-                    strokeOpacity={0.68}
-                    strokeDasharray="5 22"
-                    strokeLinecap="round"
-                    fill="none"
-                    vectorEffect="non-scaling-stroke"
-                    style={{
-                        pointerEvents: "none",
-                        animation: "fx-flow-dash 2.2s linear infinite",
-                        filter: "drop-shadow(0 0 4px color-mix(in srgb, var(--canvas-blue) 72%, transparent))",
-                    }}
-                />
-            )}
+            ) : null}
         </g>
     );
 }

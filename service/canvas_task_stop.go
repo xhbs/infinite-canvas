@@ -83,13 +83,9 @@ func StopCanvasTask(userID, kind, id string, workflow bool, source string) (bool
 		if run, ok := canvasTaskRuns.Load(kind + ":" + userID + ":" + id); ok {
 			run.(*canvasTaskRun).cancel()
 		}
-		if kind == "video" && source == "canvas" {
-			if saved, found, err := repository.GetUserVideoTask(userID, id); err != nil {
+		if source == "canvas" {
+			if err := archiveStoredCanvasTask(userID, kind, id); err != nil {
 				return true, err
-			} else if found && saved.Status == "cancelled" {
-				if err := ArchiveVideoTask(saved); err != nil {
-					return true, err
-				}
 			}
 		}
 		if comfyCleanup {

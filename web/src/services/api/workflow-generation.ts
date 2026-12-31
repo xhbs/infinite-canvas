@@ -29,6 +29,7 @@ export type WorkflowRunInput = {
     sourceId?: string;
     nodeId?: string;
     clientTaskId?: string;
+    previousTaskId?: string;
     canvasVideo?: import("./video").CanvasVideoInput;
 };
 

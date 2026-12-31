@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -60,6 +62,63 @@ type CanvasGeneration struct {
 	Images    []CanvasReferenceImage
 }
 
+func seedanceModel(name string) bool {
+	name = strings.ToLower(name)
+	return strings.Contains(name, "seedance") || strings.Contains(name, "sd2")
+}
+
+func videoDurationHint(name string) map[string]any {
+	if seedanceModel(name) {
+		return map[string]any{"min": 4, "auto": -1, "range": "智能（-1）或至少 4 秒的整数，最长时长由渠道决定"}
+	}
+	name = strings.ToLower(name)
+	switch {
+	case strings.Contains(name, "cogvideox"):
+		return map[string]any{"values": []int{5, 10}}
+	case strings.Contains(name, "kling") && strings.Contains(name, "2.6"):
+		return map[string]any{"values": []int{5, 10}}
+	case strings.Contains(name, "kling"):
+		return map[string]any{"min": 3, "max": 15}
+	}
+	return map[string]any{"min": 1, "max": 30}
+}
+
+// 创建时固化账号偏好，重放操作仍按调用方传入的原参数识别。
+func canvasVideoDefaults(userID string, args map[string]any) (map[string]any, error) {
+	prefs, _, err := canvasGenerationConfig(userID)
+	if err != nil {
+		return nil, err
+	}
+	out := maps.Clone(args)
+	for key, pref := range map[string]string{"size": "videoSize", "vquality": "vquality", "seconds": "videoSeconds", "generateAudio": "videoGenerateAudio"} {
+		if out[key] == nil && prefs[pref] != nil {
+			out[key] = prefs[pref]
+		}
+	}
+	if out["model"] == nil && out["workflowRef"] == nil {
+		for key, pref := range map[string]string{"model": "videoModel", "channelId": "videoChannelId", "workflowRef": "videoWorkflowRef"} {
+			if out[key] == nil && prefs[pref] != nil {
+				out[key] = prefs[pref]
+			}
+		}
+	}
+	if out["seconds"] != nil {
+		seconds, err := strconv.ParseInt(fmt.Sprint(out["seconds"]), 10, 64)
+		if err != nil || seconds > 9007199254740991 || (seconds != -1 && seconds < 1) || (seedanceModel(str(out["model"])) && seconds != -1 && seconds < 4) {
+			return nil, safeMessageError{message: "视频时长无效，Seedance 支持智能时长 -1 或至少 4 秒的整数"}
+		}
+		out["seconds"] = strconv.FormatInt(seconds, 10)
+	}
+	if out["generateAudio"] != nil {
+		value := fmt.Sprint(out["generateAudio"])
+		if value != "true" && value != "false" {
+			return nil, safeMessageError{message: "原生声音开关无效"}
+		}
+		out["generateAudio"] = value
+	}
+	return out, nil
+}
+
 type CanvasReferenceImage struct {
 	Data     []byte
 	MimeType string
@@ -73,8 +132,11 @@ func prepareCanvasGeneration(ctx context.Context, userID string, project, args m
 	}
 	node, found := canvasNode(nodes, str(args["nodeId"]))
 	kind := str(node["type"])
-	if !found || !oneOf(kind, "image", "video", "audio") {
-		return input, safeMessageError{message: "请选择图片、视频或音频生成节点"}
+	if kind == "video" {
+		return input, safeMessageError{message: "视频只能在网页手动生成"}
+	}
+	if !found || !oneOf(kind, "image", "audio") {
+		return input, safeMessageError{message: "请选择图片或音频生成节点"}
 	}
 	meta := canvasNodeMetadata(node)
 	if oneOf(str(meta["status"]), "loading", "stopping") {
@@ -88,31 +150,14 @@ func prepareCanvasGeneration(ctx context.Context, userID string, project, args m
 	if prompt == "" {
 		return input, safeMessageError{message: "生成提示词不能为空"}
 	}
-	sizeKey := "size"
-	if kind == "video" {
-		sizeKey = "videoSize"
-	}
-	seconds := firstNonEmpty(str(meta["seconds"]), str(prefs["videoSeconds"]))
-	if n := number(meta["seconds"], 0); n > 0 {
-		seconds = fmt.Sprint(n)
-	}
-	generateAudio, set := meta["generateAudio"]
-	if !set {
-		generateAudio = prefs["videoGenerateAudio"]
-	}
 	input.WorkflowRunInput = WorkflowRunInput{
 		ExpectedCapability: kind, Source: "canvas", SourceID: str(project["id"]), NodeID: str(node["id"]),
 		ClientTaskID: "canvas_" + kind + "_task_" + uuid.NewString(), Prompt: prompt,
-		Size: firstNonEmpty(str(meta["size"]), str(prefs[sizeKey])), Quality: firstNonEmpty(str(meta["quality"]), str(prefs["quality"])),
-		Count:        int(number(meta["count"], number(prefs["canvasImageCount"], 1))),
-		VideoSeconds: seconds, VideoQuality: firstNonEmpty(str(meta["vquality"]), str(prefs["vquality"])),
-		VideoGenerateAudio: generateAudio == true || str(generateAudio) == "true",
-		AudioVoice:         firstNonEmpty(str(meta["voice"]), str(meta["audioVoice"]), str(prefs["audioVoice"])),
-		AudioInstructions:  firstNonEmpty(str(meta["instructions"]), str(meta["audioInstructions"]), str(prefs["audioInstructions"])),
-		AudioFormat:        firstNonEmpty(str(meta["audioFormat"]), str(prefs["audioFormat"])),
-	}
-	if kind == "video" {
-		input.ClientTaskID = "client_video_task_" + uuid.NewString()
+		Size: firstNonEmpty(str(meta["size"]), str(prefs["size"])), Quality: firstNonEmpty(str(meta["quality"]), str(prefs["quality"])),
+		Count:             int(number(meta["count"], number(prefs["canvasImageCount"], 1))),
+		AudioVoice:        firstNonEmpty(str(meta["voice"]), str(meta["audioVoice"]), str(prefs["audioVoice"])),
+		AudioInstructions: firstNonEmpty(str(meta["instructions"]), str(meta["audioInstructions"]), str(prefs["audioInstructions"])),
+		AudioFormat:       firstNonEmpty(str(meta["audioFormat"]), str(prefs["audioFormat"])),
 	}
 	input.Model = firstNonEmpty(str(args["model"]), str(meta["model"]))
 	input.ChannelID = firstNonEmpty(str(args["channelId"]), str(meta["channelId"]))
@@ -163,29 +208,7 @@ func prepareCanvasGeneration(ctx context.Context, userID string, project, args m
 	}
 	upstream, _ := connectedCanvasNodes(nodes, edges, input.NodeID)
 	for _, source := range upstream {
-		sourceType := str(source["type"])
-		if kind == "video" && oneOf(sourceType, "image", "panorama", "video", "audio") && input.Ref.WorkflowID == "" {
-			data := canvasNodeMetadata(source)
-			key := str(data["storageKey"])
-			id := privateReferenceID(key)
-			if id == "" {
-				id = privateReferenceID(str(data["content"]))
-			}
-			if id == "" {
-				return input, safeMessageError{message: "请先将上游参考素材保存到当前账号"}
-			}
-			path := "/api/files/" + id + "/content"
-			switch sourceType {
-			case "video":
-				input.ReferenceVideos = append(input.ReferenceVideos, path)
-			case "audio":
-				input.ReferenceAudios = append(input.ReferenceAudios, path)
-			default:
-				input.ReferenceImages = append(input.ReferenceImages, path)
-			}
-			continue
-		}
-		if kind == "audio" || !oneOf(sourceType, "image", "panorama") {
+		if kind == "audio" || !canvasImageSource(source) {
 			continue
 		}
 		data := canvasNodeMetadata(source)
@@ -242,19 +265,8 @@ func SubmitCanvasGeneration(ctx context.Context, user model.AuthUser, projectID,
 			return ErrCanvasProjectConflict
 		}
 		meta := canvasNodeMetadata(node)
-		if input.ExpectedCapability == "video" {
-			backend := "account"
-			if input.Ref.WorkflowID != "" {
-				backend = "workflow"
-			}
-			video := &CanvasVideoInput{PreviousTaskID: str(meta["clientTaskId"])}
-			if err := beginCanvasVideo(current, input.NodeID, input.ClientTaskID, taskID, backend, video); err != nil {
-				return err
-			}
-			meta = canvasNodeMetadata(node)
-		} else {
-			meta["status"], meta["progress"], meta["errorDetails"] = "loading", 0, nil
-		}
+		meta["status"], meta["progress"], meta["errorDetails"] = "loading", 0, nil
+		meta["clientTaskId"] = input.ClientTaskID
 		meta["submissionId"] = taskID
 		node["metadata"] = meta
 		recordCanvasOperation(current, op, name, args, result)
@@ -294,11 +306,6 @@ func SubmitCanvasGeneration(ctx context.Context, user model.AuthUser, projectID,
 			if meta["submissionId"] == taskID {
 				delete(meta, "submissionId")
 				if err != nil && meta["status"] == "loading" {
-					if input.ExpectedCapability == "video" {
-						delete(meta, "videoPreparationStage")
-						meta["videoTaskStatus"] = "failed"
-						meta["videoTaskTerminal"] = true
-					}
 					meta["status"], meta["errorDetails"] = "error", result["error"]
 				}
 			}

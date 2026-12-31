@@ -130,6 +130,7 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 	}
 	if delivery.Email.Enabled || configErr != nil {
 		task.EmailNotificationStatus = "pending"
+		task.EmailRecipient = delivery.Email.Recipient
 	}
 	if IsCompletedVideoTaskStatus(task.Status) || task.VideoURL != "" {
 		task.Status = "completed"

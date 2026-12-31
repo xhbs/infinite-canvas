@@ -31,7 +31,7 @@ export type CanvasAudioTask = {
     error?: { message?: string };
     error_detail?: string;
 };
-export type CanvasAudioTaskOptions = { nodeId?: string; sourceId?: string; clientTaskId?: string; signal?: AbortSignal; onServerTask?: () => void };
+export type CanvasAudioTaskOptions = { nodeId?: string; sourceId?: string; clientTaskId?: string; previousTaskId?: string; signal?: AbortSignal; onServerTask?: () => void };
 type MiniMaxVoicesResponse = { code?: number; msg?: string; system_voice?: MiniMaxTtsVoice[]; base_resp?: { status_code?: number; status_msg?: string } };
 
 export async function fetchGrokTtsVoices(config: AiConfig, model: string) {
@@ -90,7 +90,7 @@ export async function createCanvasAudioTask(config: AiConfig, prompt: string, op
     if (!model) throw new Error("请先配置音频模型");
     config = { ...config, model };
     const nodeId = options.nodeId || config.aiLogContext?.nodeId;
-    const headers = { ...aiHeaders(config, "application/json"), ...serverCanvasHeaders(nodeId, options.sourceId) };
+    const headers = { ...aiHeaders(config, "application/json"), "X-Canvas-Previous-Task-Id": options.previousTaskId || "", ...serverCanvasHeaders(nodeId, options.sourceId) };
     const translation = await findParameterTranslation(config);
     const request: RequestInit = {
         method: "POST",

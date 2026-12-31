@@ -32,17 +32,6 @@ func dispatchCanvasGeneration(ctx context.Context, input service.CanvasGeneratio
 		if input.Quality != "" {
 			fields["quality"] = input.Quality
 		}
-	case "video":
-		handle = AIVideos
-		if input.VideoSeconds != "" {
-			fields["seconds"] = input.VideoSeconds
-		}
-		if input.VideoQuality != "" {
-			fields["resolution_name"] = input.VideoQuality
-		}
-		if input.VideoGenerateAudio {
-			fields["video_generate_audio"] = true
-		}
 	case "audio":
 		handle = CreateCanvasAudioTask
 		endpoint = "/audio/speech"

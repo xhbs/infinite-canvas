@@ -294,7 +294,11 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 | `started_at` | string | 上游开始时间 |
 | `completed_at` | string | 完成时间 |
 | `last_polled_at` | string | 最近轮询时间 |
-| `email_notification_status` | string | 视频邮件通知状态，pending、sending、sent、skipped。未启用通知时为空 |
+| `email_notification_status` | string | 视频邮件通知状态，pending、sending、sent、skipped、paused、failed、unknown。未启用通知时为空 |
+| `email_recipient` | string | 任务创建时的收件地址，限后端投递使用 |
+| `email_attempts` | int | 本轮投递次数，手动重发时清零 |
+| `email_next_at` | string | 下次允许自动投递的时间 |
+| `email_error` | string | 最近一次投递失败的简要原因 |
 | `email_notification_attempted_at` | string | 最近一次邮件发送尝试时间，用于重试退避和恢复中断发送 |
 
 后台轮询器按 `status + created_at` 查询未完成任务；旧数据库中如果残留废弃列，不再参与代码查询。

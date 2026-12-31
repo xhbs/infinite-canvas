@@ -2,15 +2,94 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/tigerowo/infinite-canvas/model"
+	"github.com/tigerowo/infinite-canvas/repository"
 )
+
+func ArchiveCanvasTaskMedia(user model.AuthUser, source, filename, contentType string) (UploadedStorageObject, error) {
+	var data []byte
+	if strings.HasPrefix(source, "data:") {
+		header, encoded, ok := strings.Cut(source, ",")
+		if !ok || !strings.HasSuffix(header, ";base64") {
+			return UploadedStorageObject{}, errors.New("生成结果编码无效")
+		}
+		contentType = strings.Split(strings.TrimPrefix(header, "data:"), ";")[0]
+		var err error
+		data, err = base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(data) == 0 || len(data) > 200<<20 {
+			return UploadedStorageObject{}, errors.New("生成结果数据无效")
+		}
+	} else {
+		parsed, err := url.Parse(strings.TrimSpace(source))
+		if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" {
+			return UploadedStorageObject{}, errors.New("生成结果地址无效")
+		}
+		request, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
+		if err != nil {
+			return UploadedStorageObject{}, err
+		}
+		response, err := SafeProxyHTTPClient().Do(request)
+		if err != nil {
+			return UploadedStorageObject{}, err
+		}
+		defer response.Body.Close()
+		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+			return UploadedStorageObject{}, fmt.Errorf("下载生成结果失败：HTTP %d", response.StatusCode)
+		}
+		data, err = io.ReadAll(io.LimitReader(response.Body, 201<<20))
+		if err != nil {
+			return UploadedStorageObject{}, err
+		}
+		if len(data) == 0 || len(data) > 200<<20 {
+			return UploadedStorageObject{}, errors.New("生成结果大小无效")
+		}
+		if strings.TrimSpace(response.Header.Get("Content-Type")) != "" {
+			contentType = strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0])
+		}
+	}
+	if contentType == "" {
+		contentType = http.DetectContentType(data)
+	}
+	return UploadStorageObject(WithUser(context.Background(), user), filename, contentType, data)
+}
+
+func archiveWorkflowResults(taskID string, urls []string) ([]string, error) {
+	owner, err := repository.CanvasWorkflowOwner(taskID)
+	if err != nil || owner.ID == "" {
+		return urls, err
+	}
+	results := make([]string, 0, len(urls))
+	for i, source := range urls {
+		if strings.HasPrefix(source, "/api/files/") {
+			id := strings.TrimSuffix(strings.TrimPrefix(source, "/api/files/"), "/content")
+			if _, err := StorageObjectInfo(WithUser(context.Background(), owner), id); err != nil {
+				return nil, err
+			}
+			results = append(results, privateCanvasStorageURL(id))
+			continue
+		}
+		var object UploadedStorageObject
+		if strings.HasPrefix(taskID, "wf-video-") && !strings.HasPrefix(source, "data:") {
+			object, err = archiveVideoTaskMedia(model.VideoTask{ID: taskID, VideoURL: source, UserID: owner.ID, UserDisplayName: owner.DisplayName})
+		} else {
+			object, err = ArchiveCanvasTaskMedia(owner, source, fmt.Sprintf("%s-%d", taskID, i), "")
+		}
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, privateCanvasStorageURL(object.ID))
+	}
+	return results, nil
+}
 
 func archiveVideoTaskMedia(task model.VideoTask) (UploadedStorageObject, error) {
 	parsed, err := url.Parse(strings.TrimSpace(task.VideoURL))
@@ -55,7 +134,9 @@ func ArchiveCanvasImageTask(task model.CanvasImageTask) error {
 	urls := uniqueCanvasTaskURLs(append([]string{task.ImageURL}, task.ImageURLs...)...)
 	return archiveCanvasTask(task.UserID, task.ProjectID, task.NodeID, task.Status, task.Progress, task.ID, urls, task.Error, func(metadata map[string]any, url string) {
 		metadata["imageTaskId"] = task.ID
-		metadata["imageTaskResultId"] = task.ID
+		if url != "" {
+			metadata["imageTaskResultId"] = task.ID
+		}
 		metadata["storageKey"] = canvasStorageKeyForURL(url, task.StorageKey)
 		metadata["mimeType"] = firstVideoTaskValue(task.MimeType, "image/png")
 		metadata["bytes"] = task.Bytes
@@ -75,7 +156,9 @@ func ArchiveCanvasAudioTask(task model.CanvasAudioTask) error {
 	}
 	return archiveCanvasTask(task.UserID, task.ProjectID, task.NodeID, task.Status, task.Progress, task.ID, []string{task.AudioURL}, task.Error, func(metadata map[string]any, url string) {
 		metadata["audioTaskId"] = task.ID
-		metadata["audioTaskResultId"] = task.ID
+		if url != "" {
+			metadata["audioTaskResultId"] = task.ID
+		}
 		metadata["storageKey"] = canvasStorageKeyForURL(url, task.StorageKey)
 		metadata["mimeType"] = firstVideoTaskValue(task.MimeType, "audio/mpeg")
 		metadata["bytes"] = task.Bytes
@@ -99,7 +182,7 @@ func ArchiveVideoTask(task model.VideoTask) error {
 			metadata["clientTaskId"] = task.ID
 			metadata["taskBackend"] = "account"
 		}
-		if task.Seconds != "" {
+		if task.Seconds != "" && (!seedanceModel(firstNonEmpty(str(metadata["model"]), task.Model)) || metadata["seconds"] == nil || metadata["seconds"] == "") {
 			metadata["seconds"] = task.Seconds
 		}
 		metadata["videoTaskId"] = firstVideoTaskValue(task.UpstreamTaskID, task.ID)
@@ -115,7 +198,7 @@ func ArchiveVideoTask(task model.VideoTask) error {
 	})
 }
 
-var errSkipVideoArchive = errors.New("视频任务已被替换或结束")
+var errSkipMediaArchive = errors.New("媒体任务已被替换或结束")
 
 func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, taskID string, urls []string, failure string, apply func(map[string]any, string)) error {
 	urls = uniqueCanvasTaskURLs(urls...)
@@ -137,18 +220,20 @@ func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, t
 			return nil
 		}
 		metadata := canvasNodeMetadata(target)
-		if target["type"] == "video" {
-			// 重新生成后，只允许当前任务回写这个节点。
-			clientID := str(metadata["clientTaskId"])
-			if clientID != "" && clientID != taskID && workflowTaskID(userID, "video", clientID) != taskID {
-				return errSkipVideoArchive
-			}
-			if metadata["status"] == "stopped" && status != "cancelled" && status != "canceled" {
-				return errSkipVideoArchive
-			}
-			if metadata["status"] == "success" && str(metadata["content"]) != "" && !IsCompletedVideoTaskStatus(status) {
-				return errSkipVideoArchive
-			}
+		// 迟到的进度、取消和旧任务的结果不能覆盖当前任务。
+		kind := mediaKind(target)
+		clientID := str(metadata["clientTaskId"])
+		if clientID != "" && clientID != taskID && workflowTaskID(userID, kind, clientID) != taskID {
+			return errSkipMediaArchive
+		}
+		if clientID == "" && str(metadata["storageKey"]) != "" && str(metadata[kind+"TaskId"]) == "" {
+			return errSkipMediaArchive
+		}
+		if metadata["status"] == "stopped" || (metadata["status"] == "success" && str(metadata["content"]) != "" && !IsCompletedVideoTaskStatus(status)) {
+			return errSkipMediaArchive
+		}
+		if metadata["status"] == "error" && (kind != "video" || metadata["videoPollingError"] == false) && !IsCompletedVideoTaskStatus(status) && !IsFailedVideoTaskStatus(status) {
+			return errSkipMediaArchive
 		}
 		terminal := IsCompletedVideoTaskStatus(status) || len(urls) > 0
 		if status == "cancelled" || status == "canceled" {
@@ -164,17 +249,26 @@ func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, t
 			metadata["status"] = "loading"
 		}
 		metadata["progress"] = clampProgress(progress)
-		if len(urls) == 0 {
-			apply(metadata, "")
-			target["metadata"] = metadata
-			return nil
+		if metadata["status"] != "loading" {
+			if started := int64(number(metadata["startedAt"], 0)); started > 0 {
+				metadata["durationMs"] = max(int64(0), time.Now().UnixMilli()-started)
+			}
 		}
-		apply(metadata, urls[0])
+		if metadata["status"] == "success" {
+			metadata["progress"] = 100
+		}
+		var result string
+		if len(urls) > 0 {
+			result = urls[0]
+		}
+		apply(metadata, result)
 		target["metadata"] = metadata
-		if len(urls) == 1 {
+		mirrorBatchPrimary(project, target)
+		if len(urls) < 2 {
 			return nil
 		}
-
+		position, _ := target["position"].(map[string]any)
+		width, height := number(target["width"], 320), number(target["height"], 240)
 		childIDs := make([]string, len(urls))
 		for i := range urls {
 			childIDs[i] = fmt.Sprintf("%s-result-%d", nodeID, i)
@@ -196,6 +290,7 @@ func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, t
 		for i, url := range urls {
 			child := cloneCanvasNode(target)
 			child["id"] = childIDs[i]
+			child["position"] = map[string]any{"x": number(position["x"], 0) + width + 120 + float64(i%2)*(width+36), "y": number(position["y"], 0) + float64(i/2)*(height+36)}
 			childMetadata := canvasNodeMetadata(child)
 			childMetadata["isBatchRoot"] = nil
 			childMetadata["batchChildIds"] = nil
@@ -219,7 +314,7 @@ func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, t
 		project["connections"] = connections
 		return nil
 	})
-	if errors.Is(err, errSkipVideoArchive) {
+	if errors.Is(err, errSkipMediaArchive) {
 		return nil
 	}
 	return err

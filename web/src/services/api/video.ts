@@ -379,7 +379,7 @@ async function createVideoRequestBody(config: AiConfig, model: string, prompt: s
     } else {
         if (!kieMotionControl && !isGeminiOmniFlashVideoModel(model)) {
             const seconds = isSeedanceVideoConfig(config)
-                ? String(normalizeSeedanceDuration(config.videoSeconds, (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5") || modelKey(model).includes("sd2-5")) ? 30 : 15))
+                ? String(normalizeSeedanceDuration(config.videoSeconds))
                 : normalizeVideoSecondsForModel(model, config.videoSeconds);
             body.append("seconds", seconds);
         }
@@ -415,7 +415,7 @@ async function createArkSeedanceVideoRequestBody(config: AiConfig, model: string
     return {
         model,
         prompt,
-        seconds: normalizeSeedanceDuration(config.videoSeconds, (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5") || modelKey(model).includes("sd2-5")) ? 30 : 15),
+        seconds: normalizeSeedanceDuration(config.videoSeconds),
         size: normalizeSeedanceRatio(config.size),
         resolution_name: normalizeVideoResolution(config.vquality),
         video_generate_audio: boolConfig(config.videoGenerateAudio, false),

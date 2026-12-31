@@ -112,7 +112,7 @@ func ConsumeUserCredits(id string, credits float64, now string, log model.Credit
 			return err
 		}
 		if task != nil {
-			return tx.Create(task).Error
+			return insertTask(tx, task)
 		}
 		return nil
 	})

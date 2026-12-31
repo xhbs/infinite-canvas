@@ -1,10 +1,51 @@
 "use client";
 
-import { App, Button, Form, Input, Modal, Select, Switch } from "antd";
+import { App, Button, Form, Input, Modal, Popconfirm, Select, Switch } from "antd";
 import { useEffect, useState } from "react";
 
-import { getDeliveryConfig, saveDeliveryConfig, type DeliveryConfig } from "@/services/api/delivery";
+import { getDeliveryConfig, saveDeliveryConfig, getVideoEmails, retryVideoEmail, type VideoEmail, type DeliveryConfig } from "@/services/api/delivery";
 import { forgetLegacyUpyun, readLegacyUpyun } from "@/services/upyun-reference-storage";
+
+const emailStatus = { pending: "待发送", sending: "发送中", sent: "已发送", failed: "发送失败", paused: "已暂停", unknown: "投递待确认" };
+
+function EmailHistory({ token }: { token: string }) {
+    const { message } = App.useApp();
+    const [records, setRecords] = useState<VideoEmail[]>([]);
+    const [busy, setBusy] = useState(false);
+    const [revision, setRevision] = useState(0);
+    const [failed, setFailed] = useState(false);
+    useEffect(() => {
+        let active = true;
+        getVideoEmails(token).then((items) => {
+            if (active) { setRecords(items); setFailed(false); }
+        }).catch(() => { if (active) setFailed(true); });
+        return () => { active = false; };
+    }, [token, revision]);
+    async function retry(record: VideoEmail) {
+        setBusy(true);
+        try {
+            setRecords(await retryVideoEmail(token, record));
+            message.success("已加入邮件发送队列");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "邮件重发失败");
+        } finally { setBusy(false); }
+    }
+    return <section>
+        <div className="flex items-center justify-between">最近的邮件通知<Button size="small" disabled={busy} onClick={() => setRevision((value) => value + 1)}>刷新</Button></div>
+        {failed && <p role="alert">邮件记录读取失败</p>}
+        {records.map((record) => <div key={record.id} className="mt-2 text-xs">
+            <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate" title={record.id}>{record.model} · {new Date(record.completedAt).toLocaleString()}</span>
+                <span>{emailStatus[record.status]}</span>
+                {(record.status === "unknown" || record.status === "failed") && <Popconfirm title={record.status === "unknown" ? "请先检查邮箱，确认仍要重发吗？" : "重新发送至原收件邮箱？"} onConfirm={() => retry(record)}>
+                    <Button size="small" disabled={busy}>重发</Button>
+                </Popconfirm>}
+            </div>
+            {record.error && <div>{record.error}</div>}
+            {record.status === "pending" && record.nextAt && <div>下次尝试时间为 {new Date(record.nextAt).toLocaleString()}</div>}
+        </div>)}
+    </section>;
+}
 
 export function AccountDelivery({ token }: { token: string }) {
     const { message } = App.useApp();
@@ -87,6 +128,7 @@ export function AccountDelivery({ token }: { token: string }) {
                         </div>}
                     </>}
                 </Form>}
+                {draft && <EmailHistory key={token} token={token} />}
             </Modal>
         </section>
     );

@@ -10,27 +10,29 @@ import (
 )
 
 type CanvasImageTaskCreateInput struct {
-	UserID          string
-	UserDisplayName string
-	Source          string
-	SourceID        string
-	NodeID          string
-	ProjectID       string
-	ClientTaskID    string
-	Model           string
-	ChannelID       string
-	UserChannelID   string
-	ChannelName     string
-	WorkflowRef     string
-	Credits         float64
-	BillingName     string
-	BillingPath     string
-	Prompt          string
-	GenerationType  string
-	Endpoint        string
-	ContentType     string
-	RequestBody     string
-	RequestPayload  []byte
+	UserID           string
+	UserDisplayName  string
+	Source           string
+	SourceID         string
+	NodeID           string
+	ProjectID        string
+	ClientTaskID     string
+	PreviousTaskID   string
+	WorkflowClientID string
+	Model            string
+	ChannelID        string
+	UserChannelID    string
+	ChannelName      string
+	WorkflowRef      string
+	Credits          float64
+	BillingName      string
+	BillingPath      string
+	Prompt           string
+	GenerationType   string
+	Endpoint         string
+	ContentType      string
+	RequestBody      string
+	RequestPayload   []byte
 }
 
 func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageTask, error) {
@@ -60,18 +62,18 @@ func CreateCanvasImageTask(input CanvasImageTaskCreateInput) (model.CanvasImageT
 		CreatedAt:       current,
 		UpdatedAt:       current,
 	}
-	saved := task
 	var err error
-	if input.WorkflowRef != "" {
+	if task.ProjectID != "" && task.NodeID != "" {
+		err = insertCanvasMediaTask(&task, task.UserID, task.ProjectID, task.NodeID, "image", task.ID, input.WorkflowClientID, input.PreviousTaskID, input.BillingName, task.Credits, input.BillingPath)
+	} else if input.WorkflowRef != "" {
 		err = ConsumeUserCredits(task.UserID, input.BillingName, task.Credits, input.BillingPath, &task)
 	} else {
-		saved, err = repository.SaveCanvasImageTask(task)
+		task, err = repository.SaveCanvasImageTask(task)
 	}
 	if err == nil {
 		WakeVideoTaskPoller()
-		_ = ArchiveCanvasImageTask(task)
 	}
-	return saved, err
+	return task, err
 }
 
 func GetUserCanvasImageTask(userID string, id string) (model.CanvasImageTask, bool, error) {

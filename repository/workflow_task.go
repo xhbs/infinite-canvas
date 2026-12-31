@@ -14,7 +14,32 @@ func InsertWorkflowTask(task any) error {
 	if err != nil {
 		return err
 	}
-	return db.Create(task).Error
+	return db.Transaction(func(tx *gorm.DB) error { return insertTask(tx, task) })
+}
+
+// 节点认领、任务入库和工作流扣款共用一个事务。
+type CanvasTaskInsert struct {
+	UserID, ProjectID string
+	Task              any
+	Claim             func(*model.CanvasProject) error
+}
+
+func insertTask(tx *gorm.DB, task any) error {
+	if input, ok := task.(CanvasTaskInsert); ok {
+		project, err := readCanvasProject(tx.Clauses(clause.Locking{Strength: "UPDATE"}), input.UserID, input.ProjectID)
+		if err != nil {
+			return err
+		}
+		oldVersion := project.UpdatedAt
+		if err := input.Claim(&project); err != nil {
+			return err
+		}
+		if err := updateCanvasProject(tx, project, oldVersion); err != nil {
+			return err
+		}
+		task = input.Task
+	}
+	return tx.Create(task).Error
 }
 
 type RunningHubWorkflowTask struct {
@@ -164,4 +189,27 @@ func CompleteWorkflowTask(taskID, status string, urls []string, failure string, 
 		return tx.Save(&refundLog).Error
 	})
 	return changed, credits, workflowRef, userID, err
+}
+
+// 在写终态之前读取画布任务的归属，创作台继续使用原有的结果格式。
+func CanvasWorkflowOwner(taskID string) (model.AuthUser, error) {
+	var table any
+	switch {
+	case strings.HasPrefix(taskID, "wf-image-"):
+		table = &model.CanvasImageTask{}
+	case strings.HasPrefix(taskID, "wf-audio-"):
+		table = &model.CanvasAudioTask{}
+	case strings.HasPrefix(taskID, "wf-video-"):
+		table = &model.VideoTask{}
+	default:
+		return model.AuthUser{}, errors.New("工作流任务 ID 无效")
+	}
+	db, err := DB()
+	if err != nil {
+		return model.AuthUser{}, err
+	}
+	var owner model.AuthUser
+	err = db.Model(table).Select("user_id AS id, user_display_name AS display_name").Where("id = ? AND project_id <> '' AND status NOT IN ?", taskID, []string{"completed", "cancelled", "failed"}).Scan(&owner).Error
+	owner.Role = model.UserRoleUser
+	return owner, err
 }

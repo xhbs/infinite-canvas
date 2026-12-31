@@ -268,6 +268,27 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
     box-shadow: var(--glass-shadow), 0 0 18px color-mix(in srgb, var(--canvas-blue) 12%, transparent), inset 0 1px 0 var(--canvas-ice);
 }
 
+.canvas-node-frame[data-video="true"] {
+    backdrop-filter: none;
+}
+
+.canvas-video-player {
+    contain: layout paint;
+    isolation: isolate;
+}
+
+.canvas-viewport:has(.canvas-video-player[data-playing="true"]) .canvas-conn-flow,
+.canvas-viewport:has(.canvas-video-player[data-playing="true"]) .canvas-node-rim,
+.canvas-viewport:has(.canvas-video-player[data-playing="true"]) .canvas-node-rim::after,
+.canvas-viewport:has(.canvas-video-player[data-playing="true"]) .canvas-node-surface::before {
+    animation-play-state: paused !important;
+}
+
+.canvas-viewport:has(.canvas-video-player[data-playing="true"]) .canvas-conn-base,
+.canvas-viewport:has(.canvas-video-player[data-playing="true"]) .canvas-conn-flow {
+    filter: none !important;
+}
+
 .canvas-conn-group .canvas-conn-base {
     transition: stroke 200ms ease, stroke-width 200ms ease, stroke-opacity 200ms ease, filter 240ms ease;
 }

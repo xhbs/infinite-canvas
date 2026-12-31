@@ -34,6 +34,10 @@ type VideoTask struct {
 	LastPolledAt                 string  `json:"lastPolledAt" gorm:"index"`
 	EmailNotificationStatus      string  `json:"-" gorm:"index"`
 	EmailNotificationAttemptedAt string  `json:"-"`
+	EmailRecipient               string  `json:"-"`
+	EmailAttempts                int     `json:"-" gorm:"default:0"`
+	EmailNextAt                  string  `json:"-"`
+	EmailError                   string  `json:"-"`
 	NodeSyncPending              bool    `json:"-" gorm:"index"`
 	ArchiveAttempts              int     `json:"-"`
 	RequestPayload               string  `json:"-"`

@@ -13,6 +13,7 @@ const imageTypes = new Map([['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jp
 
 if (!apiBase || !webBase) throw new Error('必须配置 CANVAS_API_URL 和 CANVAS_WEB_URL');
 
+const configurableTasks = new Set(['generate_image', 'edit_image', 'generate_audio']);
 const actionTools = [
   ['get_canvas_summary', '读取当前画布摘要、节点和任务状态。'], ['get_selected_nodes', '读取当前选中节点。'],
   ['query_canvas_nodes', '按 ID、关键词或类型查询节点。'], ['get_node', '读取节点详情。'],
@@ -28,17 +29,18 @@ const actionTools = [
   ['create_connection', '创建节点连线。'], ['delete_connection', '删除节点连线。'],
   ['create_group', '创建节点分组。'], ['arrange_nodes', '整理节点布局。'], ['merge_images', '合并图片节点。'],
   ['generate_image', '创建图片生成节点。'], ['edit_image', '创建图片编辑节点。'],
-  ['generate_video', '创建视频生成节点。'], ['generate_audio', '创建音频生成节点。'],
-  ['get_media_task_status', '读取媒体任务状态。'], ['submit_generation', '按 nodeId 提交图片、视频或音频任务。可传 model 和 channelId，默认使用账号配置。重试时复用 operationId。'],
+  ['create_video_node', '只创建视频节点及来源连线，生成须在网页手动发起。请先查询 get_generation_config，无来源时传空数组。'], ['generate_audio', '创建音频生成节点。'],
+  ['get_media_task_status', '读取媒体任务状态。'], ['submit_generation', '按 nodeId 提交图片或音频任务，会调用模型。视频需在网页手动生成。可传 model 和 channelId，默认使用账号配置。重试时复用 operationId。'],
   ['read_node_image', '读取图片节点的图像数据。'],
 ].map(([name, description]) => ({ name, description, inputSchema: {
   type: 'object',
   properties: {
     projectId: { type: 'string' }, nodeId: { type: 'string' }, nodeIds: stringArray(), keyword: { type: 'string' },
-    type: { type: 'string', enum: ['image', 'panorama', 'text', 'config', 'video', 'audio', 'director', 'group'] },
+    type: { type: 'string', enum: ['image', 'panorama', 'text', 'config', 'video', 'audio', 'director', 'draft', 'group'] },
     page: { type: 'integer', minimum: 1 }, pageSize: { type: 'integer', minimum: 1, maximum: 50 },
-    name: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' }, prompt: { type: 'string' },
+    projectTitle: { type: 'string' }, name: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' }, prompt: { type: 'string' },
     sourceNodeIds: stringArray(), imageNodeIds: stringArray(), fromNodeId: { type: 'string' }, toNodeId: { type: 'string' }, connectionId: { type: 'string' },
+    ...(configurableTasks.has(name) ? { submit: { type: 'boolean', description: 'false 只创建节点，true 立即提交生成，可能产生费用。' } } : {}),
     size: { type: 'string' }, count: { type: 'integer', minimum: 1 }, seconds: { type: 'integer' }, generateAudio: { type: 'boolean' },
     nodeType: { type: 'string', enum: ['image', 'gif'] }, styleId: { type: 'string' }, voicePresetId: { type: 'string' },
     fileName: { type: 'string' }, mimeType: { type: 'string' }, dataBase64: { type: 'string' },
@@ -48,14 +50,17 @@ const actionTools = [
     channelId: { type: 'string' }, workflowRef: { type: 'object' },
     voice: { type: 'string' }, instructions: { type: 'string' }, model: { type: 'string' }, operationId: { type: 'string' }, expectedUpdatedAt: { type: 'string' },
   },
-  required: ['projectId'],
-  additionalProperties: true,
+  required: ['projectId', ...(configurableTasks.has(name) ? ['prompt', 'submit'] : []),
+    ...(name === 'create_video_node' ? ['prompt', 'sourceNodeIds'] : []),
+    ...(name === 'create_primary_script_node' ? ['projectTitle', 'content'] : []),
+    ...(name === 'submit_generation' ? ['nodeId', 'operationId'] : [])],
+  additionalProperties: name !== 'create_video_node',
 } }));
 
 const tools = [
   { name: 'list_canvases', description: '列出当前账号可访问的画布。', inputSchema: emptySchema() },
-  { name: 'open_canvas', description: '读取指定画布详情并返回网页地址。', inputSchema: schema({ canvasId: 'string' }, ['canvasId']) },
-  { name: 'create_canvas', description: '创建画布项目。', inputSchema: schema({ name: 'string' }, ['name']) },
+  { name: 'open_canvas', description: '读取指定画布详情并返回网页地址。', inputSchema: schema({ projectId: 'string', canvasId: 'string' }, []) },
+  { name: 'create_canvas', description: '创建独立画布，省略标题时自动命名。返回 projectId、title 和网页地址。', inputSchema: schema({ title: 'string', name: 'string' }, []) },
   {
     name: 'create_upload_url',
     description: '上传工作区或本机的图片、视频、音频时优先使用。每个文件单独传带扩展名的 fileName（仅文件名）。在文件所在机器用 curl -T 上传原文件，携带返回的临时 headers，成功后用 import_asset 导入。无需共享路径或 Base64。',
@@ -67,7 +72,7 @@ const tools = [
     inputSchema: schema({ projectId: 'string', assetId: 'string', fileName: 'string', operationId: 'string', expectedUpdatedAt: 'string' }, ['projectId', 'assetId']),
   },
   { name: 'import_image_path', description: '仅供已放入画布服务器账号导入目录的图片，传相对路径 path 或 paths。Bot 工作区或本机文件请用 create_upload_url 上传后调用 import_asset。', inputSchema: schema({ projectId: 'string', path: 'string', paths: { type: 'array', items: { type: 'string' } } }, ['projectId']) },
-  ...actionTools.map(tool => ({ ...tool, inputSchema: { ...tool.inputSchema, properties: { projectId: { type: 'string' }, operationId: { type: 'string' }, expectedUpdatedAt: { type: 'string' }, ...tool.inputSchema.properties }, required: ['projectId'], additionalProperties: true } })),
+  ...actionTools,
 ];
 
 function emptySchema() { return { type: 'object', properties: {}, additionalProperties: false }; }
@@ -142,10 +147,19 @@ async function callOperation(api, args, name, operationArgs) {
 }
 async function invoke(api, userId, name, args = {}) {
   if (name === 'list_canvases') return result(await api('/canvas/projects'));
-  if (name === 'open_canvas') { const id = projectId({ projectId: args.canvasId }); const project = await api('/canvas/projects/' + id); return result({ project, url: webBase + '/canvas/' + id }); }
+  if (name === 'open_canvas') { const id = projectId({ projectId: args.projectId ?? args.canvasId }); const project = await api('/canvas/projects/' + id); return result({ projectId: project.id, title: project.title, project, url: webBase + '/canvas/' + id }); }
   if (name === 'create_canvas') {
-    const now = new Date().toISOString(); const data = { id: randomUUID(), title: args.name, createdAt: now, updatedAt: now, nodes: [], connections: [], chatSessions: [], activeChatId: null, agentConfig: null, autoTitlePending: false, backgroundMode: 'lines', showImageInfo: false, viewport: { x: 0, y: 0, zoom: 1 }, sidePanel: {}, agentPanel: {} };
-    return result(await api('/canvas/projects', 'POST', { data, expectedUpdatedAt: '' }));
+    const title = args.title ?? args.name;
+    if (title !== undefined && (typeof title !== 'string' || !title.trim() || title.length > 500)) throw new Error('画布标题无效');
+    const now = new Date().toISOString();
+    const data = {
+      id: randomUUID(), title: title?.trim(), createdAt: now, updatedAt: now,
+      nodes: [], connections: [], chatSessions: [], activeChatId: null, agentConfig: null,
+      autoTitlePending: true, backgroundMode: 'lines', showImageInfo: false, viewport: { x: 0, y: 0, k: 1 },
+      sidePanel: { open: true, width: 280 }, agentPanel: { open: false, width: 390 },
+    };
+    const project = await api('/canvas/projects', 'POST', { data, expectedUpdatedAt: '' });
+    return result({ ...project, projectId: project.id, url: webBase + '/canvas/' + project.id });
   }
   if (name === 'create_upload_url') return createUploadURL(api, args);
   if (name === 'import_asset') return importAsset(api, args);
@@ -154,7 +168,16 @@ async function invoke(api, userId, name, args = {}) {
     const imported = []; for (const file of files) imported.push(await importPath(api, userId, { ...args, path: file })); return result({ imported });
   }
   if (!actionTools.some(tool => tool.name === name)) throw new Error('未知画布工具');
-  return result(await callOperation(api, args, name));
+  if (name === 'create_video_node' && ('submit' in args || !Array.isArray(args.sourceNodeIds))) {
+    throw new Error('视频仅支持配置，请提供 sourceNodeIds 并在网页手动生成');
+  }
+  if (configurableTasks.has(name) && typeof args.submit !== 'boolean') throw new Error('请明确传入 submit 布尔值');
+  const value = await callOperation(api, args, name);
+  if (name === 'read_node_image' && value.image) {
+    const { image, ...metadata } = value;
+    return { content: [{ type: 'image', data: image.data, mimeType: image.mimeType }], structuredContent: metadata };
+  }
+  return result(value);
 }
 
 const server = createServer(async (request, response) => {

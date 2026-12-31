@@ -7,7 +7,7 @@ import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { useAutoDLWorkflow } from "@/hooks/use-autodl-workflow";
 import { getAutoDLCapabilities, isAutoDLConfig, normalizeAutoDLDuration } from "@/lib/autodl";
 import { isMiniMaxH3Config } from "@/lib/minimax-video";
-import { boolConfig, isSeedanceFastOrMiniModel, isSeedanceVideoModel, normalizeSeedanceRatio, normalizeSeedanceResolution, seedancePixelLabel, seedanceRatioOptions, seedanceResolutionOptions } from "@/lib/seedance-video";
+import { boolConfig, isSeedanceFastOrMiniModel, isSeedanceVideoModel, normalizeSeedanceRatio, normalizeSeedanceResolution, SEEDANCE_MIN_SECONDS, seedancePixelLabel, seedanceRatioOptions, seedanceResolutionOptions } from "@/lib/seedance-video";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { COGVIDEOX3_DURATIONS, isAgnesVideoV25Model, isCogVideoX3Model, modelKey, supportsVideoAudioGeneration, videoDurationOptionsForModel } from "@/lib/video-model-capabilities";
 import { grokVideoModeOptions, isAPIMartKlingV26Config, isAPIMartKlingV3Config, isKIEGrokVideoModel, isKIEKlingV3Config, klingV26DurationOptions, klingV26ModeOptions, klingV26RatioLabels, klingV26RatioOptions, klingV3DurationOptions, klingV3ModeOptions, normalizeKlingV26Ratio } from "@/services/api/protocols/kling-models";
@@ -34,6 +34,7 @@ const sizeOptions = [
 ];
 
 const defaultDurationOptions = durationRange(1, 15);
+const seedanceSliderOptions = [-1, ...durationRange(SEEDANCE_MIN_SECONDS, 45)];
 
 type VideoSettingsPanelProps = {
     config: AiConfig;
@@ -262,7 +263,6 @@ function SeedanceVideoSettingsPanel({ config, modelName, onConfigChange, theme, 
     const seedance20 = (modelId.includes("seedance-2-0") || modelId.includes("seedance2-0") || modelId === "bytedance-seedance-2") && !isSeedanceFastOrMiniModel(model);
     const resolution = seedance20 ? normalizeVideoResolutionValue(config.vquality) : normalizeSeedanceResolution(config.vquality, model);
     const ratio = normalizeSeedanceRatio(config.size);
-    const maxSeconds = seedance25 ? 30 : 15;
     const watermark = boolConfig(config.videoWatermark, false);
     const audioGenerationEnabled = supportsVideoAudioGeneration(model);
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
@@ -321,8 +321,8 @@ function SeedanceVideoSettingsPanel({ config, modelName, onConfigChange, theme, 
                 </SettingGroup>
                 {!visualOnly ? (
                     <>
-                        <SettingGroup title="时长" color={theme.node.muted}>
-                            <VideoDurationField value={config.videoSeconds} options={[-1, ...durationRange(4, maxSeconds)]} theme={theme} onChange={(value) => onConfigChange("videoSeconds", value)} />
+                        <SettingGroup title="时长（秒，可直接输入）" color={theme.node.muted}>
+                            <VideoDurationField value={config.videoSeconds} options={seedanceSliderOptions} theme={theme} onChange={(value) => onConfigChange("videoSeconds", value)} />
                         </SettingGroup>
                         {audioGenerationEnabled ? <AudioGenerationSetting checked={generateAudio} theme={theme} onChange={(checked) => onConfigChange("videoGenerateAudio", String(checked))} /> : null}
                         <SettingGroup title="输出" color={theme.node.muted}>

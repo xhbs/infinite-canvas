@@ -18,16 +18,27 @@ export const videoTaskFields = [
     "bytes", "videoDraftTaskId", "videoDraft",
 ] as const;
 
+const mediaTaskFields = [
+    "status", "progress", "startedAt", "durationMs", "errorDetails", "taskBackend", "clientTaskId", "submissionId",
+    "imageTaskId", "imageTaskResultId", "audioTaskId", "audioTaskResultId", "content", "storageKey", "mimeType", "bytes", "naturalWidth", "naturalHeight",
+] as const;
+
+export function taskFieldsFor(type: string) {
+    if (type === "video") return videoTaskFields;
+    if (["image", "gif", "panorama", "audio"].includes(type)) return mediaTaskFields;
+    return [] as const;
+}
+
 export async function saveCanvasProject(
     token: string,
     project: CanvasProject,
     expectedUpdatedAt: string,
 ) {
     const nodes = project.nodes.map((node) => {
-        if (!expectedUpdatedAt || node.type !== "video" || !node.metadata?.clientTaskId) return node;
+        if (!expectedUpdatedAt || !node.metadata?.clientTaskId || !taskFieldsFor(node.type).length) return node;
         // 节点编辑只提交可编辑属性，任务和结果由后端从当前画布保留。
         const metadata = { ...node.metadata };
-        for (const key of videoTaskFields) delete metadata[key];
+        for (const key of taskFieldsFor(node.type)) delete metadata[key];
         return { ...node, metadata };
     });
     return apiPost<CanvasProject>(
@@ -44,6 +55,10 @@ export async function runCanvasOperation<T>(token: string, projectId: string, ex
         name,
         args,
     }, token);
+}
+
+export function recoverCanvasVideo(projectId: string, nodeId: string) {
+    return apiPost<{ recovered: boolean }>("/api/v1/canvas/tasks/recover-video", { projectId, nodeId }, useUserStore.getState().token, serverCanvasHeaders(nodeId, projectId));
 }
 
 export async function stopCanvasTask(kind: "image" | "video" | "audio", id: string, workflow: boolean, source: "canvas" | "video-workbench" = "canvas") {

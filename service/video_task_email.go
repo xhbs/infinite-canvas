@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"mime"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -29,14 +31,14 @@ func retryVideoTaskEmailNotifications() {
 func sendPendingVideoTaskEmailNotifications() {
 	now := time.Now().UTC()
 	retryBefore := videoTaskTime(now.Add(-time.Minute))
-	tasks, err := repository.ListDueVideoTaskEmailNotifications(retryBefore, 20)
+	tasks, err := repository.ListDueVideoTaskEmailNotifications(videoTaskTime(now), retryBefore, 20)
 	if err != nil {
 		log.Printf("list pending video email notifications failed: %v", err)
 		return
 	}
 	for _, task := range tasks {
 		attemptedAt := videoTaskTime(time.Now())
-		claimed, err := repository.ClaimVideoTaskEmailNotification(task.ID, attemptedAt, retryBefore)
+		claimed, err := repository.ClaimVideoTaskEmailNotification(task, attemptedAt)
 		if err != nil || !claimed {
 			if err != nil {
 				log.Printf("claim video email notification failed id=%s err=%v", task.ID, err)
@@ -47,18 +49,91 @@ func sendPendingVideoTaskEmailNotifications() {
 	}
 }
 
-func processVideoTaskEmailNotification(task model.VideoTask, attemptedAt string) {
-	status, err := deliverVideoTaskEmail(task)
-	if err != nil {
-		status = "pending"
-		log.Printf("video notification failed id=%s error_type=%T", task.ID, err)
+var errEmailUncertain = errors.New("投递结果未确认，请先检查收件箱")
+var emailRetryMinutes = []int{1, 5, 15, 60}
+
+func emailFailure(err error) (string, bool) {
+	var response *textproto.Error
+	var network *net.OpError
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, errEmailUncertain):
+		return errEmailUncertain.Error(), false
+	case errors.As(err, &response):
+		if response.Code == 535 {
+			return "SMTP 认证失败，请检查用户名和授权码", false
+		}
+		return fmt.Sprintf("SMTP 拒绝投递（%d）", response.Code), response.Code >= 400 && response.Code < 500
+	case errors.As(err, &certificate):
+		return "SMTP 证书校验失败，请检查发件主机", false
+	case errors.As(err, &network) && network.Op == "dial":
+		return "连接 SMTP 服务器失败", true
+	default:
+		return "请检查 SMTP 服务器、加密方式和发件配置", false
 	}
-	if err := repository.UpdateVideoTaskEmailNotification(task.ID, status, attemptedAt); err != nil {
+}
+
+func processVideoTaskEmailNotification(task model.VideoTask, attemptedAt string) {
+	task.EmailNextAt, task.EmailError = "", ""
+	status, err := deliverVideoTaskEmail(&task)
+	if status == "paused" {
+		task.EmailNextAt = videoTaskTime(time.Now().Add(time.Minute))
+	} else if status != "skipped" {
+		task.EmailAttempts++
+	}
+	if err != nil {
+		status = "failed"
+		message, retry := emailFailure(err)
+		task.EmailError = message
+		if errors.Is(err, errEmailUncertain) {
+			status = "unknown"
+		}
+		if retry && task.EmailAttempts <= len(emailRetryMinutes) {
+			status = "pending"
+			delay := time.Duration(emailRetryMinutes[task.EmailAttempts-1]) * time.Minute
+			task.EmailNextAt = videoTaskTime(time.Now().Add(delay))
+		}
+	}
+	task.EmailNotificationStatus = status
+	if err := repository.UpdateVideoTaskEmailNotification(task, attemptedAt); err != nil {
 		log.Printf("update video notification failed id=%s err=%v", task.ID, err)
 	}
 }
 
-func deliverVideoTaskEmail(task model.VideoTask) (string, error) {
+func VideoEmails(ctx context.Context, id, attemptedAt string) ([]map[string]any, error) {
+	user, ok := UserFromContext(ctx)
+	if !ok || user.ID == "" {
+		return nil, safeMessageError{message: "请先登录"}
+	}
+	if id != "" {
+		cfg, err := loadDeliveryConfig(user.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !cfg.Email.Enabled {
+			return nil, safeMessageError{message: "请先开启并保存邮件通知"}
+		}
+		queued, err := repository.RequeueVideoEmail(user.ID, id, attemptedAt)
+		if err != nil {
+			return nil, err
+		}
+		if !queued {
+			return nil, safeMessageError{message: "通知状态已变化，请刷新"}
+		}
+		WakeVideoTaskPoller()
+	}
+	records, err := repository.RecentVideoEmails(user.ID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]map[string]any, 0, len(records))
+	for _, record := range records {
+		items = append(items, map[string]any{"id": record.ID, "model": record.Model, "completedAt": record.CompletedAt, "attemptedAt": record.EmailNotificationAttemptedAt, "attempts": record.EmailAttempts, "status": record.EmailNotificationStatus, "nextAt": record.EmailNextAt, "error": record.EmailError})
+	}
+	return items, nil
+}
+
+func deliverVideoTaskEmail(task *model.VideoTask) (string, error) {
 	user, found, err := repository.GetUserByID(task.UserID)
 	if err != nil {
 		return "", err
@@ -71,12 +146,19 @@ func deliverVideoTaskEmail(task model.VideoTask) (string, error) {
 		return "", err
 	}
 	email := cfg.Email
-	if !email.Enabled || !validDeliveryAddress(email.Recipient) {
-		return "skipped", nil
+	if !email.Enabled {
+		return "paused", nil
+	}
+	if task.EmailRecipient == "" {
+		task.EmailRecipient = email.Recipient
+	}
+	email.Recipient = task.EmailRecipient
+	if !validDeliveryAddress(email.Recipient) {
+		return "", errors.New("收件邮箱无效")
 	}
 	if email.UseServer {
 		if !serverSMTPAvailable() {
-			return "", fmt.Errorf("SMTP unavailable")
+			return "", errors.New("SMTP unavailable")
 		}
 		email.Host = config.Cfg.SMTPHost
 		email.Port = config.Cfg.SMTPPort
@@ -85,7 +167,7 @@ func deliverVideoTaskEmail(task model.VideoTask) (string, error) {
 		email.Password = config.Cfg.SMTPPassword
 		email.From = config.Cfg.SMTPFrom
 	}
-	return "sent", sendVideoTaskEmail(task, email)
+	return "sent", sendVideoTaskEmail(*task, email)
 }
 
 func sendVideoTaskEmail(task model.VideoTask, email TaskEmailConfig) error {
@@ -146,6 +228,9 @@ func sendVideoTaskEmail(task model.VideoTask, email TaskEmailConfig) error {
 		completedAt = task.UpdatedAt
 	}
 	body := fmt.Sprintf("视频生成%s\r\n\r\n模型：%s\r\n任务 ID：%s\r\n来源：%s\r\n完成时间：%s\r\n", status, task.Model, task.ID, task.Source, completedAt)
+	if task.Source == "canvas" && task.SourceID != "" {
+		body += "节点 ID：" + cleanEmailHeader(task.SourceID) + "\r\n"
+	}
 	base := strings.TrimRight(strings.TrimSpace(config.Cfg.CanvasWebURL), "/")
 	if base != "" && task.ProjectID != "" {
 		body += "打开画布：" + base + "/canvas/" + url.PathEscape(task.ProjectID) + "\r\n"
@@ -163,11 +248,14 @@ func sendVideoTaskEmail(task model.VideoTask, email TaskEmailConfig) error {
 	subject := mime.QEncoding.Encode("UTF-8", "视频生成"+status+" · "+cleanEmailHeader(task.Model))
 	message := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s", cleanEmailHeader(email.From), email.Recipient, subject, time.Now().Format(time.RFC1123Z), body)
 	if _, err := writer.Write([]byte(message)); err != nil {
-		_ = writer.Close()
-		return err
+		return errEmailUncertain
 	}
 	if err := writer.Close(); err != nil {
-		return err
+		var response *textproto.Error
+		if errors.As(err, &response) {
+			return err
+		}
+		return errEmailUncertain
 	}
 	// DATA 已确认接收，QUIT 失败时重试会导致重复发信。
 	_ = client.Quit()

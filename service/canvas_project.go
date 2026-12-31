@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -158,7 +159,7 @@ func SaveCurrentUserCanvasProject(
 			return nil, err
 		}
 		return MutateCanvasProject(user.ID, project.ID, expectedUpdatedAt, func(current map[string]any) error {
-			preserveVideoTaskFields(current, incoming)
+			preserveMediaTaskFields(current, incoming)
 			// MCP 的操作回执用于识别重复提交，整图保存不能替换它。
 			delete(incoming, "_operationResults")
 			if results, ok := current["_operationResults"]; ok {
@@ -175,6 +176,13 @@ func SaveCurrentUserCanvasProject(
 	var data map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, err
+	}
+	if data["title"] == nil {
+		projects, err := repository.ListUserCanvasProjects(user.ID)
+		if err != nil {
+			return nil, err
+		}
+		data["title"], _ = json.Marshal(fmt.Sprintf("无限画布 %d", len(projects)+1))
 	}
 	project.UpdatedAt = nextCanvasProjectVersion(expectedUpdatedAt)
 	data["id"], _ = json.Marshal(project.ID)

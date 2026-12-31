@@ -156,7 +156,8 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
     const [zoom, setZoom] = useState<number | null>(null);
     const selectedLayerId = documentState.layers.some((layer) => layer.id === activeLayerId) ? activeLayerId : documentState.layers.at(-1)?.id || "";
     const activeLayer = useMemo(() => documentState.layers.find((layer) => layer.id === selectedLayerId), [documentState.layers, selectedLayerId]);
-    const ratio = isPresetRatio(documentState.width, documentState.height);
+    const [customSize, setCustomSize] = useState(false);
+    const ratio = customSize ? "custom" : isPresetRatio(documentState.width, documentState.height);
     const fitScale = Math.max(0.01, Math.min((area.width - 64) / documentState.width, (area.height - 64) / documentState.height, 1));
     const canvasScale = zoom || fitScale;
 
@@ -180,7 +181,10 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
         strokeRef.current = null;
         setActiveStroke(null);
         setHistory((state) => ({ ...state, index }));
-        onChange(history.entries[index].document);
+        const restored = history.entries[index].document;
+        setCustomWidth(String(restored.width));
+        setCustomHeight(String(restored.height));
+        onChange(restored);
     }, [history.entries, onChange]);
     const undo = useCallback(() => goToOperation(history.index - 1), [goToOperation, history.index]);
     const redo = useCallback(() => goToOperation(history.index + 1), [goToOperation, history.index]);
@@ -246,10 +250,12 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
         const safeHeight = Math.max(64, Math.min(4096, Math.round(newHeight)));
         setCustomWidth(String(safeWidth));
         setCustomHeight(String(safeHeight));
-        const scale = Math.min(safeWidth / documentState.width, safeHeight / documentState.height);
-        const dx = (safeWidth - documentState.width * scale) / 2;
-        const dy = (safeHeight - documentState.height * scale) / 2;
-        commit({ ...documentState, width: safeWidth, height: safeHeight, layers: documentState.layers.map((layer) => scaleLayer(layer, scale, dx, dy)) });
+        if (safeWidth === documentState.width && safeHeight === documentState.height) return;
+        const current = objects.finishText();
+        const scale = Math.min(safeWidth / current.width, safeHeight / current.height);
+        const dx = (safeWidth - current.width * scale) / 2;
+        const dy = (safeHeight - current.height * scale) / 2;
+        commit({ ...current, width: safeWidth, height: safeHeight, layers: current.layers.map((layer) => scaleLayer(layer, scale, dx, dy)) }, "调整画布尺寸");
     };
 
     const changeLayer = (layerId: string, update: (layer: CanvasDraftLayer) => CanvasDraftLayer, label = "调整图层") => {
@@ -385,8 +391,12 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
     const busy = finishing || importing;
     const close = () => {
         if (finishingRef.current || importing) return;
-        if (annotation && (history.index > 0 || objects.textEdit?.element.text)) modal.confirm({ title: "放弃未保存的修改？", content: "已保存的标注和版本历史会保留。", okText: "放弃修改", cancelText: "继续编辑", onOk: onClose });
-        else onClose();
+        if (annotation && (history.index > 0 || objects.textEdit?.element.text)) {
+            modal.confirm({ title: "放弃未保存的修改？", content: "已保存的标注和版本历史会保留。", okText: "放弃修改", cancelText: "继续编辑", onOk: onClose });
+            return;
+        }
+        if (!annotation) objects.finishText();
+        onClose();
     };
     const removeLayers = (ids: string[]) => {
         const layers = documentState.layers.filter((layer) => !ids.includes(layer.id));
@@ -442,7 +452,7 @@ export function CanvasDraftEditor({ nodeId, draft, previewStorageKey, onChange, 
                         </div>
                         {!annotation ? <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2 text-xs" style={border}>
                             <div className="flex items-center gap-1" aria-label="方位预设"><span className="mr-1 text-[11px]" style={{ color: theme.node.muted }}>方位预设</span><button type="button" aria-label="添加镜头" disabled={!activeLayer || activeLayer.locked || !activeLayer.visible} onClick={() => addSubject("camera")} className={buttonClass}><Video className="size-4" />镜头</button><button type="button" aria-label="添加角色" disabled={!activeLayer || activeLayer.locked || !activeLayer.visible} onClick={() => addSubject("character")} className={buttonClass}><UserRound className="size-4" />角色</button></div>
-                            <label className="flex items-center gap-2">画布比例<select aria-label="画布比例" value={ratio} onChange={(event) => { const preset = RATIOS.find((item) => item.value === event.target.value); if (preset) resizeDocument(preset.width, preset.height); }} className={fieldClass} style={border}>{RATIOS.map((item) => <option key={item.value}>{item.value}</option>)}<option value="custom">自定义</option></select></label>
+                            <label className="flex items-center gap-2">画布比例<select aria-label="画布比例" value={ratio} onChange={(event) => { const preset = RATIOS.find((item) => item.value === event.target.value); setCustomSize(!preset); if (preset) resizeDocument(preset.width, preset.height); }} className={fieldClass} style={border}>{RATIOS.map((item) => <option key={item.value}>{item.value}</option>)}<option value="custom">自定义</option></select></label>
                             {ratio === "custom" ? <><input aria-label="画布宽度" type="number" value={customWidth} onChange={(event) => setCustomWidth(event.target.value)} onBlur={() => resizeDocument(Number(customWidth) || 64, documentState.height)} className={fieldClass + " w-20"} style={border} />×<input aria-label="画布高度" type="number" value={customHeight} onChange={(event) => setCustomHeight(event.target.value)} onBlur={() => resizeDocument(documentState.width, Number(customHeight) || 64)} className={fieldClass + " w-20"} style={border} /></> : null}
                             <button type="button" className={buttonClass} onClick={() => commit({ ...documentState, background: documentState.background === "white" ? "transparent" : "white" }, "切换背景")}>{documentState.background === "white" ? "白色背景" : "透明背景"}</button>
                         </div> : null}

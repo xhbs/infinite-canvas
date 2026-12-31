@@ -39,7 +39,7 @@ export const seedanceRatioOptions = [
     { value: "adaptive", label: "自适应" },
 ] as const;
 
-export const seedanceDurationOptions = [-1, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30] as const;
+export const SEEDANCE_MIN_SECONDS = 4;
 
 const seedancePixels = {
     "480p": {
@@ -111,10 +111,11 @@ export function normalizeResolutionToken(value: string) {
     return `${resolution}p`;
 }
 
-export function normalizeSeedanceDuration(value: string, maxSeconds: number) {
+export function normalizeSeedanceDuration(value: string) {
     if (String(value).trim() === "-1") return -1;
     const seconds = Math.floor(Number(value) || 5);
-    return Math.max(4, Math.min(maxSeconds, seconds));
+    if (!Number.isSafeInteger(seconds)) throw new Error("视频时长超出可表示的整数范围");
+    return Math.max(SEEDANCE_MIN_SECONDS, seconds);
 }
 
 export function normalizeSeedanceRatio(value: string) {

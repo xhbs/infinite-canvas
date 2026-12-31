@@ -53,7 +53,7 @@ export type CanvasImageTask = {
     error?: { message?: string };
     error_detail?: string;
 };
-export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; outputFormat?: "gif"; signal?: AbortSignal; onServerTask?: () => void };
+export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; previousTaskId?: string; outputFormat?: "gif"; signal?: AbortSignal; onServerTask?: () => void };
 
 export class ImageRequestError extends Error {
     detail?: string;
@@ -526,7 +526,7 @@ export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSi
 async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions): Promise<RequestInit> {
     assertImageOutputFormatSupported(config, options.outputFormat);
     const nodeId = options.nodeId || config.aiLogContext?.nodeId || "";
-    const tokenHeaders = { ...aiHeaders(config), ...serverCanvasHeaders(nodeId, nodeId && (!options.source || options.source === "canvas") ? options.sourceId : undefined) };
+    const tokenHeaders = { ...aiHeaders(config), "X-Canvas-Previous-Task-Id": options.previousTaskId || "", ...serverCanvasHeaders(nodeId, nodeId && (!options.source || options.source === "canvas") ? options.sourceId : undefined) };
     const jsonHeaders = { ...tokenHeaders, "Content-Type": "application/json" };
     const params = createImageRequestParams(config, options.outputFormat);
     const meta = { nodeId, source: options.source || "canvas", sourceId: options.sourceId || "", clientTaskId: options.clientTaskId || "", prompt };

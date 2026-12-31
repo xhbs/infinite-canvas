@@ -21,7 +21,8 @@ type WorkflowRef struct {
 }
 
 type WorkflowRunInput struct {
-	CanvasVideo *CanvasVideoInput `json:"canvasVideo,omitempty"`
+	PreviousTaskID string            `json:"previousTaskId,omitempty"`
+	CanvasVideo    *CanvasVideoInput `json:"canvasVideo,omitempty"`
 
 	Ref                   WorkflowRef    `json:"ref"`
 	ExpectedCapability    string         `json:"expectedCapability"`

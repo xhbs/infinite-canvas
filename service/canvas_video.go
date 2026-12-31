@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -41,47 +42,6 @@ func sameVideoOptions(meta, options map[string]any) bool {
 		}
 	}
 	return str(meta["videoDraftTaskId"]) == str(options["draftTaskId"])
-}
-
-// 整图保存只能改变用户编辑的属性，不能把旧的排队状态写回正在执行或已结束的任务。
-func preserveVideoTaskFields(current, incoming map[string]any) {
-	saved := make(map[string]map[string]any)
-	nodes, _ := current["nodes"].([]any)
-	for _, item := range nodes {
-		node, _ := item.(map[string]any)
-		if node["type"] != "video" {
-			continue
-		}
-		meta := canvasNodeMetadata(node)
-		if str(meta["clientTaskId"]) != "" || str(meta["videoTaskId"]) != "" {
-			saved[str(node["id"])] = meta
-		}
-	}
-	nodes, _ = incoming["nodes"].([]any)
-	for _, item := range nodes {
-		node, _ := item.(map[string]any)
-		old := saved[str(node["id"])]
-		if old == nil || node["type"] != "video" {
-			continue
-		}
-		meta := canvasNodeMetadata(node)
-		// 用户上传新视频替换已完成的结果时，此节点已脱离旧任务。
-		if !oneOf(str(old["status"]), "loading", "stopping") && str(meta["clientTaskId"]) == "" && str(meta["storageKey"]) != "" && str(meta["storageKey"]) != str(old["storageKey"]) {
-			continue
-		}
-		for _, key := range videoTaskFields {
-			if value, ok := old[key]; ok {
-				meta[key] = value
-			} else {
-				delete(meta, key)
-			}
-		}
-		if meta["status"] == "success" && str(meta["content"]) != "" {
-			delete(meta, "videoPreparationStage")
-			meta["videoTaskStatus"], meta["videoTaskTerminal"] = "completed", true
-		}
-		node["metadata"] = meta
-	}
 }
 
 func beginCanvasVideo(project map[string]any, nodeID, clientID, taskID, backend string, input *CanvasVideoInput) error {
@@ -167,4 +127,38 @@ func ReserveCanvasVideoTask(userID, projectID, nodeID, clientID, modelName strin
 		PublishCanvasChange(userID, projectID, version)
 	}
 	return result, claimed, nil
+}
+
+// 仅恢复当前账号和节点绑定的已有记录，绝不重新提交生成。
+func RecoverCanvasVideo(userID, projectID, nodeID string) error {
+	raw, err := LoadCanvasProject(userID, projectID)
+	if err != nil {
+		return err
+	}
+	var project map[string]any
+	if err := json.Unmarshal(raw, &project); err != nil {
+		return err
+	}
+	node := generationNode(project, nodeID)
+	if node["type"] != "video" {
+		return safeMessageError{message: "视频节点不存在"}
+	}
+	meta := canvasNodeMetadata(node)
+	clientID := str(meta["clientTaskId"])
+	id := firstNonEmpty(clientID, str(meta["videoTaskId"]), str(meta["videoTaskVideoId"]))
+	if meta["taskBackend"] == "workflow" && clientID != "" {
+		id = workflowTaskID(userID, "video", clientID)
+	}
+	task, found, err := repository.FindCanvasVideoTask(userID, projectID, nodeID, id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return safeMessageError{message: "服务器没有找到该节点的原视频任务"}
+	}
+	if err := ArchiveVideoTask(task); err != nil {
+		return err
+	}
+	WakeVideoTaskPoller()
+	return nil
 }

@@ -49,13 +49,20 @@ description: 业务接口统一响应结构与前端处理约定
 
 - 使用网页登录会话调用 `GET /api/v1/api-keys`，返回当前账号的密钥列表，字段为 `id`、`name`、`createdAt`。向同一路径 POST `{ name }` 创建密钥，返回 `{ key, token }`，明文仅返回一次。`DELETE /api/v1/api-keys/:id` 撤销本账号的密钥。
 - MCP 按请求使用 `Authorization: Bearer <个人密钥>` 调用 `GET /api/v1/canvas/identity` 获取 `{ userId }`。失效密钥返回 HTTP 401。密钥可读写所属账号的画布项目、调用节点操作、读取有权访问的素材。管理密钥和后台管理均需网页登录身份。
-- 生成节点创建后，通过画布操作 `submit_generation` 按 `nodeId` 提交。相同请求重试需复用 `operationId`，服务从画布最近 128 条操作回执中查重。查看 `submitted`、`status` 和 `taskId` 判断提交结果，任务进度与生成结果由服务器写回节点。
+- 图片、编辑和音频操作使用布尔参数 `submit` 控制是否立即提交。`create_video_node` 保存视频参数和连线，视频生成由网页发起。
+- 已有图片、音频节点通过画布操作 `submit_generation` 按 `nodeId` 提交。相同请求重试需复用 `operationId`，服务从画布最近 128 条操作回执中查重。查看 `submitted`、`status` 和 `taskId` 判断提交结果，任务进度与生成结果由服务器写回节点。
 
 ## 一次性素材上传
 
 - 持个人 API 密钥调用 `POST /api/v1/files/upload-tickets`，提交 `{ fileName }`。返回 `uploadPath`、`method`、`headers`、`expiresAt`、`maxBytes`、`mimeType`、`fileName` 和预留的 `assetId`。MCP 工具 `create_upload_url` 将相对路径与 `CANVAS_WEB_URL` 拼成 `uploadUrl`。
 - 5 分钟内向该地址发送一次 `PUT`，携带返回的临时 `Authorization` 请求头，请求体为原文件字节。服务验收凭据后立即消费，校验签发密钥、文件格式和大小，再由现有存储服务保存。成功返回 `{ assetId, fileName, bytes, mimeType }`。凭据无效、已消费、过期或原密钥已撤销时返回 HTTP 401，文件过大返回 413，内容无效返回 400。
 - 在项目 `operations` 接口调用 `import_asset`，参数为 `{ assetId, fileName? }`。后端校验素材和画布的账号归属，通过文件索引创建图片、视频或音频节点，返回 `nodeId` 和 `storageKey`。重试导入时保持相同的 `operationId` 和参数。
+
+## 画布任务与通知
+
+- 图片和音频通过 `POST /api/v1/canvas/image-tasks` 和 `POST /api/v1/canvas/audio-tasks` 提交。覆盖或重试携带 `X-Canvas-Previous-Task-Id`，工作流请求体用 `previousTaskId`。后端按账号、项目、节点和上次任务校验后创建任务，进度、停止与结果写回项目。
+- `POST /api/v1/canvas/tasks/recover-video` 接收 `{ projectId, nodeId }`，从当前账号已绑定的视频任务恢复节点状态。
+- `GET /api/v1/user-config/delivery/emails` 返回当前账号最近十条视频通知。投递失败或结果未知的通知可用 `POST /api/v1/user-config/delivery/emails/retry` 提交 `{ id, attemptedAt }` 重发。
 
 ## 画布视频生成
 
@@ -74,7 +81,7 @@ description: 业务接口统一响应结构与前端处理约定
 - 管理员通过 `POST /api/admin/settings/autodl/workflows` 使用 `{ baseUrl }` 拉取工作流列表。普通账号通过 `POST /api/ai/autodl/workflows` 使用 `{ channelId, workflowId? }` 查询可用渠道中的工作流。不带工作流 ID 返回列表，带 ID 返回详情。元数据包含 `uuid`、`name`、`kind` 和详情的 `input_rules`，不返回上游内部节点映射。
 - AutoDL 视频继续使用现有 `/api/v1/videos` 创建、查询及任务响应结构。
 - `/api/v1/audio/speech` 是 AI 协议代理入口。AutoDL 成功时返回 `{ provider: "autodl", audio_url, mime_type }`；MiniMax 和 TokenDance MiniMax 成功时解码上游 hex，并返回所选格式的音频二进制；失败仍使用现有 `Fail` 业务结构。其他语音协议的响应保持原样。
-- 现有 `/api/v1/canvas/audio-tasks` 消费 AutoDL 的上游音频 URL，返回既有任务结构，不新增结果下载或转存。
+- 现有 `/api/v1/canvas/audio-tasks` 将 AutoDL 的音频结果转存至当前账号的存储并返回任务信息。
 
 ## 渠道自定传参转译
 

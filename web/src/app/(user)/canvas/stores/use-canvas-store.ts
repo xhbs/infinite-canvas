@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { nanoid } from "nanoid";
 import { deleteImagePreviews } from "@/services/image-storage";
-import { deleteCanvasProjects, getCanvasProject, listCanvasProjects, saveCanvasProject, videoTaskFields } from "@/services/api/canvas-tasks";
+import { deleteCanvasProjects, getCanvasProject, listCanvasProjects, saveCanvasProject, taskFieldsFor } from "@/services/api/canvas-tasks";
 import { ApiError } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 import { deleteAgentSessions, saveAgentSessions } from "../agent/agent-session-storage";
@@ -86,17 +86,18 @@ function setStatus(id: string, status: CanvasSaveStatus) {
 }
 
 // 保存冲突时仍以服务器任务为准，保留本地位置、提示词和待保存的画布版本。
-function mergeVideoResults(local: CanvasProject, remote: CanvasProject): CanvasProject {
+function mergeMediaResults(local: CanvasProject, remote: CanvasProject): CanvasProject {
     const byId = new Map(remote.nodes.map((node) => [node.id, node.metadata]));
     let changed = false;
     const nodes = local.nodes.map((node) => {
-        if (node.type !== "video") return node;
+        const fieldsToMerge = taskFieldsFor(node.type);
+        if (!fieldsToMerge.length) return node;
         const current = node.metadata;
         const result = byId.get(node.id);
         if (!result?.clientTaskId) return node;
-        if (!current?.clientTaskId && current?.storageKey && current.storageKey !== result.storageKey) return node;
-        if (videoTaskFields.every((key) => current?.[key] === result[key])) return node;
-        const fields = Object.fromEntries(videoTaskFields.map((key) => [key, result[key]]));
+        if (result.status !== "loading" && !current?.clientTaskId && current?.storageKey && current.storageKey !== result.storageKey) return node;
+        if (fieldsToMerge.every((key) => current?.[key] === result[key])) return node;
+        const fields = Object.fromEntries(fieldsToMerge.map((key) => [key, result[key]]));
         changed = true;
         return { ...node, metadata: { ...current, ...fields } };
     });
@@ -226,7 +227,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
                 const projects = remote.map((project) => {
                     const local = byId.get(project.id);
                     if (local && busy(project.id)) {
-                        const merged = mergeVideoResults(local, project);
+                        const merged = mergeMediaResults(local, project);
                         if (merged !== local) changed.push(merged);
                         return merged;
                     }
@@ -270,7 +271,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
             const status = get().saveStatus[id]?.state;
             if (status !== "conflict" && status !== "error") throw new Error("画布正在保存");
             if (baseline && project) {
-                const merged = mergeVideoResults(baseline, project);
+                const merged = mergeMediaResults(baseline, project);
                 if (merged !== baseline) {
                     set({ projects: get().projects.map((item) => item.id === id ? merged : item) });
                     publishProject(id, merged, true);

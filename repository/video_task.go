@@ -211,45 +211,90 @@ func DeleteFinishedVideoTasksBefore(before string) error {
 	if err != nil {
 		return err
 	}
-	return db.
+	// 保留每个账号最近十条通知，供查看或手动重发。
+	ranked := db.Model(&model.VideoTask{}).Select("id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY completed_at DESC, id DESC) AS position_no").
+		Where("status IN ? AND email_notification_status IN ?", []string{"completed", "failed"}, emailStates)
+	recent := db.Table("(?) AS notices", ranked).Select("id").Where("position_no <= 10")
+	return db.Where("id NOT IN (?)", recent).
 		Where("completed_at <> ? AND completed_at < ?", "", before).
 		Where("status IN ?", []string{"completed", "failed", "cancelled", "canceled"}).
-		Where("(status IN ? OR email_notification_status IS NULL OR email_notification_status NOT IN ?)", []string{"cancelled", "canceled"}, []string{"pending", "sending"}).
+		Where("(status IN ? OR email_notification_status IS NULL OR email_notification_status NOT IN ?)", []string{"cancelled", "canceled"}, []string{"pending", "sending", "paused"}).
 		Delete(&model.VideoTask{}).Error
 }
 
-func ListDueVideoTaskEmailNotifications(retryBefore string, limit int) ([]model.VideoTask, error) {
+var emailStates = []string{"pending", "sending", "sent", "failed", "unknown", "paused"}
+
+func ListDueVideoTaskEmailNotifications(now, expired string, limit int) ([]model.VideoTask, error) {
 	db, err := DB()
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
+	// 进程退出时 SMTP 可能已收信，不能自动再次投递。
+	err = db.Model(&model.VideoTask{}).Where("email_notification_status = ? AND email_notification_attempted_at < ?", "sending", expired).
+		Updates(map[string]any{"email_notification_status": "unknown", "email_error": "发送中断，投递结果未确认，请先检查邮箱"}).Error
+	if err != nil {
+		return nil, err
 	}
 	var tasks []model.VideoTask
-	err = db.Where("status IN ?", []string{"completed", "failed"}).
-		Where("((email_notification_status = ? AND (email_notification_attempted_at = ? OR email_notification_attempted_at < ?)) OR (email_notification_status = ? AND email_notification_attempted_at < ?))", "pending", "", retryBefore, "sending", retryBefore).
+	err = db.Omit("RequestPayload", "RequestBody", "ResponseBody", "LastResponse", "ParameterTranslationSnapshot").
+		Where("status IN ? AND email_notification_status IN ?", []string{"completed", "failed"}, []string{"pending", "paused"}).
+		Where("email_next_at IS NULL OR email_next_at = '' OR email_next_at <= ?", now).
 		Order("completed_at ASC").Limit(limit).Find(&tasks).Error
 	return tasks, err
 }
 
-func ClaimVideoTaskEmailNotification(id, now, retryBefore string) (bool, error) {
+func ClaimVideoTaskEmailNotification(task model.VideoTask, stamp string) (bool, error) {
 	db, err := DB()
 	if err != nil {
 		return false, err
 	}
-	result := db.Model(&model.VideoTask{}).
-		Where("id = ? AND status IN ?", id, []string{"completed", "failed"}).
-		Where("((email_notification_status = ? AND (email_notification_attempted_at = ? OR email_notification_attempted_at < ?)) OR (email_notification_status = ? AND email_notification_attempted_at < ?))", "pending", "", retryBefore, "sending", retryBefore).
-		Updates(map[string]any{"email_notification_status": "sending", "email_notification_attempted_at": now})
-	return result.RowsAffected > 0, result.Error
+	res := db.Model(&model.VideoTask{}).Where("id = ? AND email_notification_status = ? AND COALESCE(email_notification_attempted_at,'') = ?", task.ID, task.EmailNotificationStatus, task.EmailNotificationAttemptedAt).
+		Where("email_next_at IS NULL OR email_next_at = '' OR email_next_at <= ?", stamp).
+		Updates(map[string]any{"email_notification_status": "sending", "email_notification_attempted_at": stamp, "email_next_at": ""})
+	return res.RowsAffected == 1, res.Error
 }
 
-func UpdateVideoTaskEmailNotification(id, status, attemptedAt string) error {
+func UpdateVideoTaskEmailNotification(task model.VideoTask, stamp string) error {
 	db, err := DB()
 	if err != nil {
 		return err
 	}
-	return db.Model(&model.VideoTask{}).Where("id = ? AND email_notification_status = ? AND email_notification_attempted_at = ?", id, "sending", attemptedAt).
-		Updates(map[string]any{"email_notification_status": status, "email_notification_attempted_at": attemptedAt}).Error
+	return db.Model(&model.VideoTask{}).Where("id = ? AND email_notification_status = ? AND COALESCE(email_notification_attempted_at,'') = ?", task.ID, "sending", stamp).
+		Select("EmailRecipient", "EmailNotificationStatus", "EmailAttempts", "EmailError", "EmailNextAt").Updates(&task).Error
+}
+
+func RecentVideoEmails(userID string) ([]model.VideoTask, error) {
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	var tasks []model.VideoTask
+	err = db.Select("ID", "Model", "CompletedAt", "EmailAttempts", "EmailError", "EmailNextAt", "EmailNotificationStatus", "EmailNotificationAttemptedAt").
+		Where("user_id = ? AND status IN ? AND email_notification_status IN ?", userID, []string{"completed", "failed"}, emailStates).
+		Order("completed_at DESC, id DESC").Limit(10).Find(&tasks).Error
+	return tasks, err
+}
+
+func RequeueVideoEmail(userID, id, attemptedAt string) (bool, error) {
+	db, err := DB()
+	if err != nil {
+		return false, err
+	}
+	res := db.Model(&model.VideoTask{}).Where("user_id = ? AND id = ? AND email_notification_status IN ? AND COALESCE(email_notification_attempted_at,'') = ?", userID, id, []string{"failed", "unknown"}, attemptedAt).
+		Updates(map[string]any{"email_notification_status": "pending", "email_attempts": 0, "email_error": "", "email_next_at": ""})
+	return res.RowsAffected == 1, res.Error
+}
+
+func FindCanvasVideoTask(userID, projectID, nodeID, id string) (model.VideoTask, bool, error) {
+	var task model.VideoTask
+	if id == "" {
+		return task, false, nil
+	}
+	db, err := DB()
+	if err != nil {
+		return task, false, err
+	}
+	result := db.Where("user_id = ? AND project_id = ? AND source_id = ? AND source = ?", userID, projectID, nodeID, "canvas").
+		Where("id = ? OR upstream_task_id = ? OR upstream_video_id = ?", id, id, id).Order("created_at DESC").Limit(1).Find(&task)
+	return task, result.RowsAffected > 0, result.Error
 }

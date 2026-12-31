@@ -28,6 +28,8 @@ curl --fail-with-body -sS -T "$FILE_PATH" -H "Authorization: $UPLOAD_AUTHORIZATI
 
 使用 `list_canvases` 获取画布列表，`open_canvas` 按 `canvasId` 打开已有画布，`create_canvas` 创建画布。节点操作使用 `projectId`。可选的 `CANVAS_IMPORT_ROOT` 指向导入根目录，`import_image_path` 只读取其下当前用户 ID 子目录内的图片。
 
-用 `get_generation_config` 读取账号的模型偏好和可用目录。用 `generate_image`、`edit_image`、`generate_video` 或 `generate_audio` 创建节点，再显式调用 `submit_generation`，传入 `nodeId` 和唯一的 `operationId`，按需指定模型与渠道或工作流。重试时沿用同一操作 ID 和参数，按节点查询任务结果。
+用 `get_generation_config` 读取账号的模型、渠道、工作流和视频时长要求。`generate_image`、`edit_image` 和 `generate_audio` 要求显式传入布尔参数 `submit`。传 `false` 保存节点，传 `true` 立即提交。已有图片或音频节点可用 `submit_generation` 提交。重试时沿用原 `operationId` 和参数，按节点查询任务结果。
+
+视频用 `create_video_node` 创建，传入 `prompt` 和 `sourceNodeIds`，无来源时传空数组。生成由用户在网页发起。`read_node_image` 支持读取已完成的草稿和图片，返回 MCP 图片内容。
 
 验证命令为 `npm test`。测试会启动隔离的本地模拟 API 和 MCP 服务，并通过 HTTP 发送标准 JSON-RPC 初始化、工具发现与工具调用请求。

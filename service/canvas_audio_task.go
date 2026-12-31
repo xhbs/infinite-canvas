@@ -10,25 +10,27 @@ import (
 )
 
 type CanvasAudioTaskCreateInput struct {
-	UserID          string
-	UserDisplayName string
-	SourceID        string
-	NodeID          string
-	ProjectID       string
-	ClientTaskID    string
-	Model           string
-	ChannelID       string
-	UserChannelID   string
-	ChannelName     string
-	WorkflowRef     string
-	Credits         float64
-	BillingName     string
-	BillingPath     string
-	Prompt          string
-	Endpoint        string
-	ContentType     string
-	RequestBody     string
-	RequestPayload  []byte
+	UserID           string
+	UserDisplayName  string
+	SourceID         string
+	NodeID           string
+	ProjectID        string
+	ClientTaskID     string
+	PreviousTaskID   string
+	WorkflowClientID string
+	Model            string
+	ChannelID        string
+	UserChannelID    string
+	ChannelName      string
+	WorkflowRef      string
+	Credits          float64
+	BillingName      string
+	BillingPath      string
+	Prompt           string
+	Endpoint         string
+	ContentType      string
+	RequestBody      string
+	RequestPayload   []byte
 }
 
 func CreateCanvasAudioTask(input CanvasAudioTaskCreateInput) (model.CanvasAudioTask, error) {
@@ -57,18 +59,18 @@ func CreateCanvasAudioTask(input CanvasAudioTaskCreateInput) (model.CanvasAudioT
 		CreatedAt:       current,
 		UpdatedAt:       current,
 	}
-	saved := task
 	var err error
-	if input.WorkflowRef != "" {
+	if task.ProjectID != "" && task.NodeID != "" {
+		err = insertCanvasMediaTask(&task, task.UserID, task.ProjectID, task.NodeID, "audio", task.ID, input.WorkflowClientID, input.PreviousTaskID, input.BillingName, task.Credits, input.BillingPath)
+	} else if input.WorkflowRef != "" {
 		err = ConsumeUserCredits(task.UserID, input.BillingName, task.Credits, input.BillingPath, &task)
 	} else {
-		saved, err = repository.SaveCanvasAudioTask(task)
+		task, err = repository.SaveCanvasAudioTask(task)
 	}
 	if err == nil {
 		WakeVideoTaskPoller()
-		_ = ArchiveCanvasAudioTask(task)
 	}
-	return saved, err
+	return task, err
 }
 
 func GetUserCanvasAudioTask(userID string, id string) (model.CanvasAudioTask, bool, error) {

@@ -291,7 +291,7 @@ func createWorkflowTaskRecord(user model.AuthUser, id string, resolved ResolvedW
 		if source == "canvas" {
 			projectID = input.SourceID
 		}
-		_, err := CreateCanvasImageTask(CanvasImageTaskCreateInput{UserID: user.ID, UserDisplayName: user.DisplayName, Source: source, SourceID: input.SourceID, NodeID: input.NodeID, ProjectID: projectID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingName: billingName, BillingPath: "/api/v1/workflow-tasks", Prompt: input.Prompt})
+		_, err := CreateCanvasImageTask(CanvasImageTaskCreateInput{WorkflowClientID: input.ClientTaskID, PreviousTaskID: input.PreviousTaskID, UserID: user.ID, UserDisplayName: user.DisplayName, Source: source, SourceID: input.SourceID, NodeID: input.NodeID, ProjectID: projectID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingName: billingName, BillingPath: "/api/v1/workflow-tasks", Prompt: input.Prompt})
 		return err
 	case "video":
 		source := "workflow"
@@ -316,7 +316,7 @@ func createWorkflowTaskRecord(user model.AuthUser, id string, resolved ResolvedW
 		if source == "canvas" {
 			projectID = input.SourceID
 		}
-		_, err := CreateCanvasAudioTask(CanvasAudioTaskCreateInput{UserID: user.ID, UserDisplayName: user.DisplayName, SourceID: input.SourceID, NodeID: input.NodeID, ProjectID: projectID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingName: billingName, BillingPath: "/api/v1/workflow-tasks", Prompt: input.Prompt})
+		_, err := CreateCanvasAudioTask(CanvasAudioTaskCreateInput{WorkflowClientID: input.ClientTaskID, PreviousTaskID: input.PreviousTaskID, UserID: user.ID, UserDisplayName: user.DisplayName, SourceID: input.SourceID, NodeID: input.NodeID, ProjectID: projectID, ClientTaskID: id, Model: resolved.Entry.Title, ChannelID: channelID, UserChannelID: userChannelID, ChannelName: resolved.Channel.Name, WorkflowRef: ref, Credits: credits, BillingName: billingName, BillingPath: "/api/v1/workflow-tasks", Prompt: input.Prompt})
 		return err
 	}
 	return errors.New("工作流用途无效")
@@ -331,8 +331,10 @@ func markRunningHubTask(userID, taskID, upstreamID string) error {
 			return errors.New("图片任务不存在")
 		}
 		task.Status, task.Progress, task.ResponseBody = "running", 10, string(encoded)
-		_, err = SaveCanvasImageTask(task)
-		return err
+		if _, err = SaveCanvasImageTask(task); err != nil {
+			return err
+		}
+		return ArchiveCanvasImageTask(task)
 	case strings.HasPrefix(taskID, "wf-video-"):
 		task, found, err := repository.GetUserVideoTask(userID, taskID)
 		if err != nil || !found {
@@ -353,8 +355,10 @@ func markRunningHubTask(userID, taskID, upstreamID string) error {
 			return errors.New("音频任务不存在")
 		}
 		task.Status, task.Progress, task.ResponseBody = "running", 10, string(encoded)
-		_, err = SaveCanvasAudioTask(task)
-		return err
+		if _, err = SaveCanvasAudioTask(task); err != nil {
+			return err
+		}
+		return ArchiveCanvasAudioTask(task)
 	}
 	return errors.New("工作流任务 ID 无效")
 }
@@ -410,6 +414,14 @@ func pollRunningHubWorkflowTask(ctx context.Context, task repository.RunningHubW
 }
 
 func finishWorkflowTask(taskID, status string, urls []string, failure string, captures ...*AICallLogInput) error {
+	if status == "completed" && len(urls) > 0 {
+		archived, err := archiveWorkflowResults(taskID, urls)
+		if err != nil {
+			status, failure, urls = "failed", "工作流产物保存失败，请检查存储和结果地址", nil
+		} else {
+			urls = archived
+		}
+	}
 	preserveDataURLs := len(captures) > 0 && captures[0] != nil && strings.HasSuffix(captures[0].Endpoint, "/task/openapi/outputs")
 	if !preserveDataURLs && len(urls) > 0 && strings.HasPrefix(urls[0], "data:") {
 		urls = nil
@@ -433,16 +445,10 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	if err != nil || !changed {
 		return err
 	}
-	if strings.HasPrefix(taskID, "wf-video-") {
-		task, found, lookupErr := repository.GetUserVideoTask(userID, taskID)
-		if lookupErr != nil {
-			return lookupErr
-		}
-		if found {
-			if err := ArchiveVideoTask(task); err != nil {
-				return err
-			}
-		}
+	_, suffix, _ := strings.Cut(taskID, "-")
+	kind, _, _ := strings.Cut(suffix, "-")
+	if err := archiveStoredCanvasTask(userID, kind, taskID); err != nil {
+		return err
 	}
 	var ref WorkflowRef
 	_ = json.Unmarshal([]byte(rawRef), &ref)

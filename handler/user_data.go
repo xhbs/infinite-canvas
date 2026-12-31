@@ -33,6 +33,20 @@ func DeliveryConfig(w http.ResponseWriter, r *http.Request) {
 	OK(w, result)
 }
 
+func VideoEmails(w http.ResponseWriter, r *http.Request) {
+	var input struct{ ID, AttemptedAt string }
+	if r.Method == http.MethodPost && (json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil || input.ID == "") {
+		Fail(w, "缺少邮件记录")
+		return
+	}
+	items, err := service.VideoEmails(r.Context(), input.ID, input.AttemptedAt)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, items)
+}
+
 func SaveUserModelConfig(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Config json.RawMessage `json:"config"`

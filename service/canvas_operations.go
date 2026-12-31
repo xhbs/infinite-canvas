@@ -71,6 +71,16 @@ func ExecuteCanvasOperationContext(ctx context.Context, userID, projectID, opera
 		result["projectId"], result["updatedAt"] = data["id"], data["updatedAt"]
 		return result, nil
 	}
+	operationArgs := args
+	if name == "create_video_node" || name == "generate_video" {
+		if _, supplied := args["submit"]; supplied {
+			return nil, safeMessageError{message: "视频仅允许配置节点，请在网页手动生成"}
+		}
+		operationArgs, err = canvasVideoDefaults(userID, args)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var result map[string]any
 	var media canvasOperationMedia
 	if name == "import_asset" {
@@ -91,9 +101,12 @@ func ExecuteCanvasOperationContext(ctx context.Context, userID, projectID, opera
 			return errCanvasOperationAlreadyApplied
 		}
 		var applyErr error
-		result, applyErr = applyCanvasOperation(ctx, current, operationID, name, args, &media)
+		result, applyErr = applyCanvasOperation(ctx, current, operationID, name, operationArgs, &media)
 		if applyErr != nil {
 			return applyErr
+		}
+		if current["autoTitlePending"] == true {
+			current["autoTitlePending"] = false
 		}
 		recordCanvasOperation(current, operationID, name, args, result)
 		return nil
@@ -266,7 +279,7 @@ func applyCanvasOperation(ctx context.Context, data map[string]any, op, name str
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "config": config, "styles": styles, "preferences": prefs, "channels": channels}, nil
+		return map[string]any{"ok": true, "config": config, "styles": styles, "preferences": prefs, "channels": channels, "videoDuration": videoDurationHint(str(prefs["videoModel"])), "videoSeconds": prefs["videoSeconds"], "videoGenerateAudio": prefs["videoGenerateAudio"]}, nil
 	case "query_canvas_nodes":
 		return queryCanvasNodes(nodes, args), nil
 	case "get_node", "get_generation_task", "get_media_task_status":
@@ -336,12 +349,20 @@ func readCanvasMaps(value any) ([]map[string]any, error) {
 	return items, err
 }
 
+func canvasImageSource(node map[string]any) bool {
+	if node["type"] == "draft" {
+		draft, _ := canvasNodeMetadata(node)["draft"].(map[string]any)
+		return draft["completed"] == true
+	}
+	return oneOf(str(node["type"]), "image", "panorama", "gif")
+}
+
 func readCanvasNodeImage(ctx context.Context, nodes []map[string]any, nodeID string) (map[string]any, error) {
 	node, ok := canvasNode(nodes, nodeID)
 	if !ok {
 		return nil, fmt.Errorf("未找到节点 %s", nodeID)
 	}
-	if !oneOf(str(node["type"]), "image", "panorama") {
+	if !canvasImageSource(node) {
 		return nil, errors.New("节点不是图片节点")
 	}
 	metadata, _ := node["metadata"].(map[string]any)
@@ -769,7 +790,7 @@ func queryCanvasNodes(nodes []map[string]any, args map[string]any) map[string]an
 			continue
 		}
 		meta, _ := node["metadata"].(map[string]any)
-		text := strings.ToLower(str(node["title"]) + " " + str(meta["content"]) + " " + str(meta["prompt"]))
+		text := strings.ToLower(str(node["id"]) + " " + str(node["title"]) + " " + str(meta["content"]) + " " + str(meta["prompt"]))
 		if keyword != "" && !strings.Contains(text, keyword) {
 			continue
 		}
@@ -871,7 +892,7 @@ func createCanvasText(data map[string]any, nodes, edges []map[string]any, op, na
 		edgeIDs = append(edgeIDs, eid)
 	}
 	edges = append(edges, created...)
-	if name == "create_primary_script_node" {
+	if name == "create_primary_script_node" && data["autoTitlePending"] == true && len(nodes) == 1 {
 		data["title"] = projectTitle
 	}
 	saveGraph(data, nodes, edges)
@@ -1108,7 +1129,7 @@ func createCanvasMedia(data map[string]any, nodes, edges []map[string]any, op, n
 		valid := false
 		for _, id := range sources {
 			node, _ := canvasNode(nodes, id)
-			if node["type"] == "image" || node["type"] == "panorama" {
+			if canvasImageSource(node) {
 				valid = true
 			}
 		}
@@ -1134,7 +1155,7 @@ func createCanvasMedia(data map[string]any, nodes, edges []map[string]any, op, n
 		}
 	}
 	meta := map[string]any{"prompt": prompt, "status": "idle", "excludeUpstreamText": true}
-	for _, key := range []string{"size", "count", "seconds", "generateAudio", "voice", "instructions", "styleId", "voicePresetId", "model", "channelId", "workflowRef"} {
+	for _, key := range []string{"size", "count", "seconds", "generateAudio", "vquality", "voice", "instructions", "styleId", "voicePresetId", "model", "channelId", "workflowRef"} {
 		if value, ok := args[key]; ok {
 			meta[key] = value
 		}

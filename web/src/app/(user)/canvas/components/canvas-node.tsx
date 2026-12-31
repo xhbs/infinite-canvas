@@ -396,6 +396,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
             <div
                 data-running={data.metadata?.status === "loading" || data.metadata?.status === "stopping" ? "true" : undefined}
+                data-video={hasVideoContent || undefined}
                 className={`canvas-node-frame ${isSelected ? "canvas-node-frame-selected" : ""} relative h-full w-full overflow-visible border ${isGroup ? "rounded-xl" : "rounded-3xl border-2"}`}
                 style={{
                     background: isGroup ? theme.node.panel : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
@@ -619,8 +620,8 @@ function LoadingContent({ node, theme, now }: Pick<NodeContentRendererProps, "no
 }
 
 function ErrorContent({ node, theme, onRetry, onContinuePolling }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry" | "onContinuePolling">) {
-    const hasRemoteTaskId = Boolean((node.metadata?.videoTaskVideoId && node.metadata.videoTaskVideoId !== node.metadata.clientTaskId) || (node.metadata?.videoTaskId && node.metadata.videoTaskId !== node.metadata.clientTaskId));
-    const canContinuePolling = node.type === CanvasNodeType.Video && node.metadata?.videoTaskTerminal !== true && node.metadata?.videoPollingError !== false && hasRemoteTaskId;
+    const hasRecoverableTaskId = Boolean(node.metadata?.videoTaskVideoId || node.metadata?.videoTaskId || node.metadata?.clientTaskId);
+    const canContinuePolling = node.type === CanvasNodeType.Video && node.metadata?.videoTaskTerminal !== true && node.metadata?.videoPollingError !== false && hasRecoverableTaskId;
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div className="text-xs leading-5 text-[var(--destructive)]">{node.metadata?.errorDetails || "生成失败"}</div>
@@ -762,13 +763,19 @@ function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchExpanded
 
 function VideoNodeContent({ node, theme, isSelected, onReloadVideo, onViewImage, onResize, onConvertDraft, isConvertingDraft = false }: NodeContentRendererProps) {
     const videoRef = useRef<HTMLVideoElement>(null);
+    const progressRef = useRef<HTMLInputElement>(null);
     const [isReloading, setIsReloading] = useState(false);
     const [isPlaying, setIsPlaying] = useState(false);
     const [mediaDurationMs, setMediaDurationMs] = useState(0);
-    const [videoTime, setVideoTime] = useState(0);
     const [submittingDraft, setSubmittingDraft] = useState(false);
     const convertingDraft = submittingDraft || isConvertingDraft;
     const videoDuration = mediaDurationMs / 1000;
+    const updateProgress = (time: number, duration: number) => {
+        const progress = progressRef.current;
+        if (!progress) return;
+        progress.value = String(time);
+        progress.style.setProperty("--video-progress", `${duration > 0 ? Math.min(time / duration, 1) * 100 : 0}%`);
+    };
     const togglePlayback = () => {
         const video = videoRef.current;
         if (!video) return;
@@ -788,16 +795,30 @@ function VideoNodeContent({ node, theme, isSelected, onReloadVideo, onViewImage,
             </div>
         );
     const controlStyle = { background: theme.toolbar.panel, color: theme.toolbar.item };
-    const controlClassName = "absolute bottom-2 z-20 flex size-7 items-center justify-center rounded-md opacity-70 backdrop-blur transition-opacity hover:opacity-100";
+    const controlClassName = "absolute bottom-2 z-20 flex size-7 items-center justify-center rounded-md opacity-70 transition-opacity hover:opacity-100";
     const keepVideoFocus = (event: React.MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();
         if (isSelected) videoRef.current?.focus({ preventScroll: true });
     };
     return (
-        <div className="relative h-full w-full overflow-hidden rounded-[18px] bg-black">
-            <video ref={videoRef} src={node.metadata.content} tabIndex={-1} playsInline className="h-full w-full object-contain outline-none" onLoadStart={() => { setVideoTime(0); setMediaDurationMs(0); }} onLoadedMetadata={(event) => { const video = event.currentTarget; setMediaDurationMs(Number.isFinite(video.duration) ? video.duration * 1000 : 0); if (video.currentSrc === video.src) onResize(node.id, video.videoWidth, video.videoHeight, undefined, node); }} onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)} onKeyDown={(event) => { if (isSelected && event.code === "Space") { event.preventDefault(); event.stopPropagation(); togglePlayback(); } }} />
-            <button type="button" title="重新获取视频并加载" aria-label="重新获取视频并加载" disabled={isReloading} className="absolute right-2 top-2 z-20 flex size-7 items-center justify-center rounded-md opacity-70 backdrop-blur transition-opacity hover:opacity-100 disabled:cursor-wait" style={controlStyle} onClick={(event) => {
+        <div className="canvas-video-player relative h-full w-full overflow-hidden rounded-[18px] bg-black" data-playing={isPlaying}>
+            <video
+                ref={videoRef}
+                src={node.metadata.content}
+                preload="metadata"
+                tabIndex={-1}
+                playsInline
+                className="h-full w-full object-contain outline-none"
+                onLoadStart={() => { updateProgress(0, 0); setMediaDurationMs(0); setIsPlaying(false); }}
+                onLoadedMetadata={(event) => { const video = event.currentTarget; setMediaDurationMs(Number.isFinite(video.duration) ? video.duration * 1000 : 0); if (video.currentSrc === video.src) onResize(node.id, video.videoWidth, video.videoHeight, undefined, node); }}
+                onTimeUpdate={(event) => updateProgress(event.currentTarget.currentTime, event.currentTarget.duration)}
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                onEnded={() => setIsPlaying(false)}
+                onKeyDown={(event) => { if (isSelected && event.code === "Space") { event.preventDefault(); event.stopPropagation(); togglePlayback(); } }}
+            />
+            <button type="button" title="重新获取视频并加载" aria-label="重新获取视频并加载" disabled={isReloading} className="absolute right-2 top-2 z-20 flex size-7 items-center justify-center rounded-md opacity-70 transition-opacity hover:opacity-100 disabled:cursor-wait" style={controlStyle} onClick={(event) => {
                 event.stopPropagation();
                 setIsReloading(true);
                 void Promise.resolve(onReloadVideo?.(node)).then((url) => {
@@ -807,7 +828,7 @@ function VideoNodeContent({ node, theme, isSelected, onReloadVideo, onViewImage,
             }} onMouseDown={keepVideoFocus} onDoubleClick={(event) => event.stopPropagation()}>
                 <RefreshCw className={`size-3.5${isReloading ? " animate-spin" : ""}`} />
             </button>
-            {mediaDurationMs > 0 ? <span className="pointer-events-none absolute left-2 top-2 z-20 flex h-7 items-center justify-center rounded-md px-2 text-[11px] font-medium opacity-70 backdrop-blur" style={controlStyle}>{new Date(mediaDurationMs).toISOString().slice(mediaDurationMs >= 3_600_000 ? 11 : 14, 19)}</span> : null}
+            {mediaDurationMs > 0 ? <span className="pointer-events-none absolute left-2 top-2 z-20 flex h-7 items-center justify-center rounded-md px-2 text-[11px] font-medium opacity-70" style={controlStyle}>{new Date(mediaDurationMs).toISOString().slice(mediaDurationMs >= 3_600_000 ? 11 : 14, 19)}</span> : null}
             {onConvertDraft ? (
                 <Tooltip title="生成正片 1080P，样片具有时效性，逾期需重新生成" placement="bottom" mouseEnterDelay={0.2} color={theme.node.panel} styles={{ container: { color: theme.node.text } }}>
                     <button type="button" aria-label="生成正片（1080p）" disabled={convertingDraft} className="absolute right-11 top-2 z-20 flex h-7 cursor-pointer items-center justify-center rounded-md bg-foreground/70 px-2 text-[11px] font-medium transition-colors enabled:hover:bg-foreground disabled:cursor-wait" style={{ color: controlStyle.background }} onMouseDown={keepVideoFocus} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onClick={async (event) => {
@@ -827,22 +848,23 @@ function VideoNodeContent({ node, theme, isSelected, onReloadVideo, onViewImage,
             </button>
             <div className="absolute bottom-2 left-11 right-11 z-20 flex h-7 items-center" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
                 <input
+                    ref={progressRef}
                     type="range"
                     min={0}
                     max={videoDuration}
                     step="0.01"
-                    value={Math.min(videoTime, videoDuration)}
+                    defaultValue={0}
                     disabled={videoDuration <= 0}
                     aria-label="视频进度"
                     onChange={(event) => {
                         if (!videoRef.current) return;
                         const time = event.currentTarget.valueAsNumber;
                         videoRef.current.currentTime = time;
-                        setVideoTime(time);
+                        updateProgress(time, videoDuration);
                     }}
                     onPointerUp={() => videoRef.current?.focus({ preventScroll: true })}
                     className="pointer-events-auto block h-1 w-full cursor-pointer appearance-none rounded-full focus-visible:outline-none [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white"
-                    style={{ background: `linear-gradient(to right, var(--brand-accent) ${videoDuration > 0 ? Math.min(videoTime / videoDuration, 1) * 100 : 0}%, rgba(255,255,255,0.35) 0)` }}
+                    style={{ background: "linear-gradient(to right, var(--brand-accent) var(--video-progress, 0%), rgba(255,255,255,0.35) 0)" }}
                 />
             </div>
         </div>
