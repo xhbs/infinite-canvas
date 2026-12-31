@@ -41,6 +41,7 @@ description: 当前后端主要数据表与字段说明
 - `canvas_projects`
 - `canvas_api_keys`
 - `user_configs`
+- `file_upload_tickets`
 - `storage_objects`
 - `ai_call_logs`
 
@@ -154,6 +155,10 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 
 账号的模型和工作流渠道保存在 `model_config.localChannels`，包含上游凭据、已选模型、工作流和转译规则。渠道与偏好分别通过专用接口在事务中更新。旧版分开保存的工作流和转译在读取时按渠道 ID 关联，首次编辑后合并保存。
 
+### file_upload_tickets
+
+`id` 为服务端预留的素材 UUID。`token_hash` 保存一次性凭据摘要，`key_hash` 关联签发时的个人密钥摘要，`file_name` 为文件名，`expires_at` 是带索引的 Unix 秒时间戳。上传时按 ID、摘要和有效期执行条件删除，只有成功删除的请求能写入。签发新凭据时清理过期记录。
+
 ### storage_objects
 
 本机磁盘、S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表或生成记录。本机文件保存在 `LOCAL_STORAGE_DIR`（默认 `data/storages/assets`），无需新增数据表。
@@ -167,8 +172,8 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 | `public_url` | string | S3/R2 可选公开地址；本机和 WebDAV 为空并通过 `/api/files/:id/content` 读取 |
 | `mime_type` | string | 媒体 MIME 类型 |
 | `bytes` | number | 文件字节数 |
-| `width` | number | 预留字段，当前上传链路未写入，默认 `0` |
-| `height` | number | 预留字段，当前上传链路未写入，默认 `0` |
+| `width` | number | 二进制图片上传时写入可识别的像素尺寸，默认 `0` |
+| `height` | number | 二进制图片上传时写入可识别的像素尺寸，默认 `0` |
 | `sha256` | string | 文件内容摘要 |
 | `direct` | boolean | 是否由登录用户的浏览器直接上传至 WebDAV |
 | `created_by` | string | 创建用户 ID |

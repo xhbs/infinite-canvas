@@ -43,6 +43,8 @@ Docker 默认将 MCP 映射到服务器的 127.0.0.1:3213。将公开 HTTPS 地�
 
 每个用户在画布「配置与用户偏好」中创建个人 API 密钥，在 Kettu 选择 Streamable HTTP，填写 MCP 地址和完整的 Authorization 值。升级后将客户端的旧共享令牌替换为个人密钥，详见 [MCP 接入](../../canvas-mcp/README.md)。
 
+Kettu 工作区文件通过 `create_upload_url`、二进制 PUT 和 `import_asset` 导入。反向代理需转发 `/api/v1/files/` 的 PUT 请求和 Authorization 请求头，接收完整视频时请求体上限需至少 128 MiB。默认磁盘目录为宿主机的 `data/storages/assets`。
+
 MCP 路径导入只读取 data/mcp-import 下按当前用户 ID 命名的子目录，已有导入文件需按归属放入对应子目录。浏览器上传的图片和视频写入服务器持久化数据目录，其他设备通过有权访问的画布文件 URL 获取。HTTPS 反向代理需要转发事件流、媒体上传与视频 Range 请求。
 
 ## 数据备份

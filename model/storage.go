@@ -17,3 +17,12 @@ type StorageObject struct {
 	CreatedAt  string `json:"createdAt" gorm:"size:64"`
 	DeletedAt  string `json:"deletedAt" gorm:"size:64"`
 }
+
+// FileUploadTicket 只保存一次性授权和签发密钥的摘要。
+type FileUploadTicket struct {
+	ID        string `gorm:"primaryKey;size:36"`
+	TokenHash string `gorm:"size:64;not null"`
+	KeyHash   string `gorm:"size:64;not null"`
+	FileName  string `gorm:"size:255;not null"`
+	ExpiresAt int64  `gorm:"index;not null"`
+}

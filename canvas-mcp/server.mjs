@@ -23,7 +23,7 @@ const actionTools = [
   ['create_style', '创建生成风格。'], ['update_style', '更新生成风格。'],
   ['get_generation_task', '读取生成任务。'], ['set_agent_state', '保存创作阶段和确认状态。'],
   ['create_primary_script_node', '创建主剧本节点。'], ['create_text_node', '创建文本节点。'],
-  ['import_image_data', '导入 Base64 图片并创建图片节点。'], ['update_text_node', '更新文本节点。'],
+  ['import_image_data', '已有 Base64 字符串时导入图片。工作区文件优先用 create_upload_url 和 import_asset，避免输出 Base64。'], ['update_text_node', '更新文本节点。'],
   ['update_node', '更新节点标题。'], ['delete_node', '删除节点。'], ['delete_nodes', '批量删除节点。'],
   ['create_connection', '创建节点连线。'], ['delete_connection', '删除节点连线。'],
   ['create_group', '创建节点分组。'], ['arrange_nodes', '整理节点布局。'], ['merge_images', '合并图片节点。'],
@@ -56,7 +56,17 @@ const tools = [
   { name: 'list_canvases', description: '列出当前账号可访问的画布。', inputSchema: emptySchema() },
   { name: 'open_canvas', description: '读取指定画布详情并返回网页地址。', inputSchema: schema({ canvasId: 'string' }, ['canvasId']) },
   { name: 'create_canvas', description: '创建画布项目。', inputSchema: schema({ name: 'string' }, ['name']) },
-  { name: 'import_image_path', description: '从当前账号的导入目录读取图片并导入画布，支持相对路径 path 或 paths。', inputSchema: schema({ projectId: 'string', path: 'string', paths: { type: 'array', items: { type: 'string' } } }, ['projectId']) },
+  {
+    name: 'create_upload_url',
+    description: '上传工作区或本机的图片、视频、音频时优先使用。每个文件单独传带扩展名的 fileName（仅文件名）。在文件所在机器用 curl -T 上传原文件，携带返回的临时 headers，成功后用 import_asset 导入。无需共享路径或 Base64。',
+    inputSchema: schema({ fileName: 'string' }, ['fileName']),
+  },
+  {
+    name: 'import_asset',
+    description: '将已上传的本账号素材加入画布，传 projectId、上传返回的 assetId 和可选的 fileName 作为节点标题。返回 nodeId 可用于连线。同一素材重复调用默认复用节点，创建副本时指定新的 operationId。',
+    inputSchema: schema({ projectId: 'string', assetId: 'string', fileName: 'string', operationId: 'string', expectedUpdatedAt: 'string' }, ['projectId', 'assetId']),
+  },
+  { name: 'import_image_path', description: '仅供已放入画布服务器账号导入目录的图片，传相对路径 path 或 paths。Bot 工作区或本机文件请用 create_upload_url 上传后调用 import_asset。', inputSchema: schema({ projectId: 'string', path: 'string', paths: { type: 'array', items: { type: 'string' } } }, ['projectId']) },
   ...actionTools.map(tool => ({ ...tool, inputSchema: { ...tool.inputSchema, properties: { projectId: { type: 'string' }, operationId: { type: 'string' }, expectedUpdatedAt: { type: 'string' }, ...tool.inputSchema.properties }, required: ['projectId'], additionalProperties: true } })),
 ];
 
@@ -91,14 +101,31 @@ function projectId(args) {
   return encodeURIComponent(id);
 }
 
+async function createUploadURL(api, args) {
+  const { uploadPath, ...grant } = await api('/files/upload-tickets', 'POST', { fileName: args.fileName });
+  return result({
+    ...grant,
+    uploadUrl: webBase + uploadPath,
+    instructions: '在文件所在机器执行 curl --fail-with-body -sS -T "<文件路径>" -H "Authorization: <headers.Authorization 完整值>" "<uploadUrl>"。使用一次性请求头，勿展示凭据。响应 code 为 0 后把 data.assetId 和 data.fileName 传给 import_asset。上传失败需重新申请，导入失败可复用素材 ID。',
+  });
+}
+
+async function importAsset(api, args) {
+  if (typeof args.assetId !== 'string' || !args.assetId.trim()) throw new Error('请提供已上传的素材 ID');
+  const assetId = args.assetId.trim();
+  const operationId = args.operationId || 'import-' + assetId;
+  const value = await callOperation(api, { ...args, operationId }, 'import_asset', { assetId, fileName: args.fileName });
+  return result(value);
+}
+
 async function importPath(api, userId, args) {
   if (!importRoot || !/^[a-zA-Z0-9_-]+$/.test(userId)) throw new Error('账号导入目录不可用');
   const root = await realpath(importRoot);
   const directory = path.join(root, userId);
   const candidate = path.resolve(directory, args.path);
-  if (!candidate.startsWith(directory + path.sep)) throw new Error('图片路径必须位于当前账号的导入目录内');
+  if (!candidate.startsWith(directory + path.sep)) throw new Error('图片路径必须位于当前账号的导入目录内。工作区文件请用 create_upload_url 上传，再调用 import_asset');
   const file = await realpath(candidate).catch(() => null);
-  if (!file || !file.startsWith(directory + path.sep)) throw new Error('图片路径不存在或超出当前账号的导入目录');
+  if (!file || !file.startsWith(directory + path.sep)) throw new Error('图片路径不存在或超出当前账号的导入目录。工作区文件请用 create_upload_url 上传，再调用 import_asset');
   const mimeType = imageTypes.get(path.extname(file).toLowerCase());
   if (!mimeType) throw new Error('图片格式仅支持 PNG、JPEG、WebP、GIF 和 AVIF');
   const bytes = await readFile(file);
@@ -120,6 +147,8 @@ async function invoke(api, userId, name, args = {}) {
     const now = new Date().toISOString(); const data = { id: randomUUID(), title: args.name, createdAt: now, updatedAt: now, nodes: [], connections: [], chatSessions: [], activeChatId: null, agentConfig: null, autoTitlePending: false, backgroundMode: 'lines', showImageInfo: false, viewport: { x: 0, y: 0, zoom: 1 }, sidePanel: {}, agentPanel: {} };
     return result(await api('/canvas/projects', 'POST', { data, expectedUpdatedAt: '' }));
   }
+  if (name === 'create_upload_url') return createUploadURL(api, args);
+  if (name === 'import_asset') return importAsset(api, args);
   if (name === 'import_image_path') {
     const files = Array.isArray(args.paths) ? args.paths : [args.path]; if (!files.length || files.some(file => typeof file !== 'string')) throw new Error('path 或 paths 必须提供图片路径');
     const imported = []; for (const file of files) imported.push(await importPath(api, userId, { ...args, path: file })); return result({ imported });

@@ -49,7 +49,11 @@ func CanvasAPIKeyUser(token string) (model.AuthUser, bool) {
 	if !strings.HasPrefix(token, CanvasAPIKeyPrefix) || len(token) != len(CanvasAPIKeyPrefix)+base64.RawURLEncoding.EncodedLen(32) {
 		return model.AuthUser{}, false
 	}
-	user, ok, err := repository.CanvasAPIKeyOwner(accessTokenHash(token))
+	return canvasAPIKeyUserByHash(accessTokenHash(token))
+}
+
+func canvasAPIKeyUserByHash(hash string) (model.AuthUser, bool) {
+	user, ok, err := repository.CanvasAPIKeyOwner(hash)
 	if err != nil || !ok || user.Status == model.UserStatusBan || user.Role == model.UserRoleGuest {
 		return model.AuthUser{}, false
 	}

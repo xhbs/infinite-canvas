@@ -241,6 +241,11 @@ func UploadTemporaryFile(ctx context.Context, body io.Reader, contentType string
 
 // UploadStorageObjectWithProvider 上传对象到存储（可选用户自定义 Provider）。
 func UploadStorageObjectWithProvider(ctx context.Context, filename string, contentType string, data []byte, providerInput *StorageObjectProviderInput) (UploadedStorageObject, error) {
+	object := model.StorageObject{ID: uuid.NewString(), MimeType: contentType}
+	return uploadStorageObject(ctx, filename, object, data, providerInput)
+}
+
+func uploadStorageObject(ctx context.Context, filename string, object model.StorageObject, data []byte, providerInput *StorageObjectProviderInput) (UploadedStorageObject, error) {
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" || user.Role == model.UserRoleGuest {
 		return UploadedStorageObject{}, errors.New("请先登录")
@@ -266,7 +271,7 @@ func UploadStorageObjectWithProvider(ctx context.Context, filename string, conte
 			return UploadedStorageObject{}, errors.New("服务端对象存储未启用")
 		}
 	}
-	objectID := uuid.NewString()
+	objectID, contentType := object.ID, object.MimeType
 	ext := path.Ext(filename)
 	if ext == "" {
 		ext = extensionForContentType(contentType)
@@ -283,10 +288,10 @@ func UploadStorageObjectWithProvider(ctx context.Context, filename string, conte
 	sum := sha256.Sum256(data)
 	payloadHash := hex.EncodeToString(sum[:])
 	publicURL := objectURL(provider, objectKey)
-	object := model.StorageObject{
-		ID: objectID, ProviderID: provider.ID, Bucket: provider.Bucket, ObjectKey: objectKey, PublicURL: publicURL,
-		MimeType: contentType, Bytes: int64(len(data)), SHA256: payloadHash, CreatedBy: userID, CreatedAt: now(),
-	}
+	object.ProviderID, object.Bucket = provider.ID, provider.Bucket
+	object.ObjectKey, object.PublicURL = objectKey, publicURL
+	object.Bytes, object.SHA256 = int64(len(data)), payloadHash
+	object.CreatedBy, object.CreatedAt = userID, now()
 	if provider.Type == model.StorageProviderTypeLocal {
 		if err := saveLocalStorageObject(object, data); err != nil {
 			return UploadedStorageObject{}, err

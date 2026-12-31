@@ -51,6 +51,12 @@ description: 业务接口统一响应结构与前端处理约定
 - MCP 按请求使用 `Authorization: Bearer <个人密钥>` 调用 `GET /api/v1/canvas/identity` 获取 `{ userId }`。失效密钥返回 HTTP 401。密钥可读写所属账号的画布项目、调用节点操作、读取有权访问的素材。管理密钥和后台管理均需网页登录身份。
 - 生成节点创建后，通过画布操作 `submit_generation` 按 `nodeId` 提交。相同请求重试需复用 `operationId`，服务从画布最近 128 条操作回执中查重。查看 `submitted`、`status` 和 `taskId` 判断提交结果，任务进度与生成结果由服务器写回节点。
 
+## 一次性素材上传
+
+- 持个人 API 密钥调用 `POST /api/v1/files/upload-tickets`，提交 `{ fileName }`。返回 `uploadPath`、`method`、`headers`、`expiresAt`、`maxBytes`、`mimeType`、`fileName` 和预留的 `assetId`。MCP 工具 `create_upload_url` 将相对路径与 `CANVAS_WEB_URL` 拼成 `uploadUrl`。
+- 5 分钟内向该地址发送一次 `PUT`，携带返回的临时 `Authorization` 请求头，请求体为原文件字节。服务验收凭据后立即消费，校验签发密钥、文件格式和大小，再由现有存储服务保存。成功返回 `{ assetId, fileName, bytes, mimeType }`。凭据无效、已消费、过期或原密钥已撤销时返回 HTTP 401，文件过大返回 413，内容无效返回 400。
+- 在项目 `operations` 接口调用 `import_asset`，参数为 `{ assetId, fileName? }`。后端校验素材和画布的账号归属，通过文件索引创建图片、视频或音频节点，返回 `nodeId` 和 `storageKey`。重试导入时保持相同的 `operationId` 和参数。
+
 ## 账号渠道
 
 - 登录后调用 `GET /api/v1/channels`，返回当前账号可编辑的 `channels` 和可用目录 `modelChannel`。密钥留在服务器，客户端只收到空值。

@@ -20,6 +20,9 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+
+	"github.com/tigerowo/infinite-canvas/model"
+	"gorm.io/gorm"
 )
 
 var canvasOperationIDPattern = regexp.MustCompile("[^a-zA-Z0-9_-]+")
@@ -28,6 +31,11 @@ var ErrCanvasOperationIDReuse = errors.New("operationId 已用于其他操作")
 var errCanvasOperationAlreadyApplied = errors.New("canvas operation already applied")
 
 const maxCanvasImageBytes = 10 << 20
+
+type canvasOperationMedia struct {
+	asset      model.StorageObject
+	createdIDs []string
+}
 
 func ExecuteCanvasOperation(userID, projectID, operationID, expectedUpdatedAt, name string, args map[string]any) (map[string]any, error) {
 	return ExecuteCanvasOperationContext(context.Background(), userID, projectID, operationID, expectedUpdatedAt, name, args)
@@ -64,7 +72,17 @@ func ExecuteCanvasOperationContext(ctx context.Context, userID, projectID, opera
 		return result, nil
 	}
 	var result map[string]any
-	createdStorageIDs := []string{}
+	var media canvasOperationMedia
+	if name == "import_asset" {
+		// 在画布写事务前读取已有素材。版本冲突时只清理本次操作新建的文件。
+		media.asset, err = StorageObjectInfo(ctx, str(args["assetId"]))
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err != nil || media.asset.CreatedBy != userID || media.asset.DeletedAt != "" {
+			return nil, safeMessageError{message: "素材不存在或不属于当前账号，请确认上传已完成"}
+		}
+	}
 	project, err = MutateCanvasProject(userID, projectID, expectedUpdatedAt, func(current map[string]any) error {
 		if cached, err := cachedCanvasOperation(current, operationID, name, args); err != nil {
 			return err
@@ -73,7 +91,7 @@ func ExecuteCanvasOperationContext(ctx context.Context, userID, projectID, opera
 			return errCanvasOperationAlreadyApplied
 		}
 		var applyErr error
-		result, applyErr = applyCanvasOperation(ctx, current, operationID, name, args, &createdStorageIDs)
+		result, applyErr = applyCanvasOperation(ctx, current, operationID, name, args, &media)
 		if applyErr != nil {
 			return applyErr
 		}
@@ -113,7 +131,7 @@ func ExecuteCanvasOperationContext(ctx context.Context, userID, projectID, opera
 				}
 			}
 		}
-		for _, id := range createdStorageIDs {
+		for _, id := range media.createdIDs {
 			_ = DeleteStorageObject(ctx, id, nil)
 		}
 		return nil, err
@@ -223,7 +241,7 @@ func canvasOperationReadOnly(name string) bool {
 	}
 }
 
-func applyCanvasOperation(ctx context.Context, data map[string]any, op, name string, args map[string]any, createdStorageIDs *[]string) (map[string]any, error) {
+func applyCanvasOperation(ctx context.Context, data map[string]any, op, name string, args map[string]any, media *canvasOperationMedia) (map[string]any, error) {
 	nodes, err := readCanvasMaps(data["nodes"])
 	if err != nil {
 		return nil, errors.New("画布节点数据无效")
@@ -291,10 +309,15 @@ func applyCanvasOperation(ctx context.Context, data map[string]any, op, name str
 		return arrangeCanvasNodes(data, nodes, args)
 	case "generate_image", "edit_image", "generate_video", "create_video_node", "generate_audio":
 		return createCanvasMedia(data, nodes, edges, op, name, args)
+	case "import_asset":
+		if media == nil || media.asset.ID == "" {
+			return nil, safeMessageError{message: "缺少素材 ID"}
+		}
+		return addCanvasAssetNode(data, nodes, op, str(args["fileName"]), media.asset)
 	case "import_image_data":
-		return importCanvasImage(ctx, data, nodes, op, args, createdStorageIDs)
+		return importCanvasImage(ctx, data, nodes, op, args, media)
 	case "merge_images":
-		return mergeCanvasImages(ctx, data, nodes, edges, op, args, createdStorageIDs)
+		return mergeCanvasImages(ctx, data, nodes, edges, op, args, media)
 	default:
 		return nil, fmt.Errorf("不支持的画布操作 %s", name)
 	}
@@ -366,7 +389,7 @@ func readCanvasStorage(ctx context.Context, storageKey, fallbackMime string) ([]
 	return data, mimeType, nil
 }
 
-func importCanvasImage(ctx context.Context, data map[string]any, nodes []map[string]any, op string, args map[string]any, createdStorageIDs *[]string) (map[string]any, error) {
+func importCanvasImage(ctx context.Context, data map[string]any, nodes []map[string]any, op string, args map[string]any, media *canvasOperationMedia) (map[string]any, error) {
 	fileName := filepath.Base(strings.ReplaceAll(strings.TrimSpace(str(args["fileName"])), `\`, "/"))
 	if fileName == "." || fileName == "" {
 		fileName = "image.png"
@@ -395,23 +418,58 @@ func importCanvasImage(ctx context.Context, data map[string]any, nodes []map[str
 	if err != nil {
 		return nil, err
 	}
-	if createdStorageIDs != nil {
-		*createdStorageIDs = append(*createdStorageIDs, uploaded.ID)
+	if media != nil {
+		media.createdIDs = append(media.createdIDs, uploaded.ID)
 	}
-	w, h := imageNodeSize(width, height)
-	x, y := nextPosition(nodes, nil, w)
-	metadata := map[string]any{"content": privateCanvasStorageURL(uploaded.ID), "storageKey": uploaded.StorageKey, "mimeType": mimeType, "bytes": len(binary), "status": "success"}
-	if width > 0 {
-		metadata["naturalWidth"] = width
-		metadata["naturalHeight"] = height
-	}
-	node := map[string]any{"id": id, "type": "image", "title": fileName, "position": map[string]any{"x": x - w/2, "y": y - h/2}, "width": w, "height": h, "metadata": metadata}
-	nodes = append(nodes, node)
-	data["nodes"] = nodes
-	return map[string]any{"ok": true, "nodeId": id, "fileName": fileName, "width": width, "height": height, "bytes": len(binary), "storageKey": uploaded.StorageKey, "node": node}, nil
+	return addCanvasAssetNode(data, nodes, op, fileName, model.StorageObject{
+		ID: uploaded.ID, MimeType: mimeType, Bytes: uploaded.Bytes, Width: width, Height: height,
+	})
 }
 
-func mergeCanvasImages(ctx context.Context, data map[string]any, nodes, edges []map[string]any, op string, args map[string]any, createdStorageIDs *[]string) (map[string]any, error) {
+func addCanvasAssetNode(data map[string]any, nodes []map[string]any, op, fileName string, asset model.StorageObject) (map[string]any, error) {
+	id := operationID(op, "node")
+	storageKey := "server:" + asset.ID
+	if existing, ok := canvasNode(nodes, id); ok {
+		if canvasNodeMetadata(existing)["storageKey"] != storageKey {
+			return nil, ErrCanvasOperationIDReuse
+		}
+		return map[string]any{"ok": true, "nodeId": id, "node": existing, "assetId": asset.ID}, nil
+	}
+	var kind, title string
+	var w, h float64
+	switch asset.MimeType {
+	case "video/mp4", "video/webm", "video/quicktime":
+		kind, title, w, h = "video", "视频", 420, 236
+	case "audio/mpeg", "audio/wav", "audio/x-wav":
+		kind, title, w, h = "audio", "音频", 340, 160
+	default:
+		if !isCanvasImageMime(asset.MimeType) {
+			return nil, safeMessageError{message: "该素材格式暂不支持导入画布"}
+		}
+		kind, title = "image", "图片"
+		w, h = imageNodeSize(asset.Width, asset.Height)
+	}
+	fileName = firstNonEmpty(fileName, title)
+	x, y := nextPosition(nodes, nil, w)
+	metadata := map[string]any{
+		"content": privateCanvasStorageURL(asset.ID), "storageKey": storageKey,
+		"mimeType": asset.MimeType, "bytes": asset.Bytes, "status": "success",
+	}
+	if asset.Width > 0 && asset.Height > 0 {
+		metadata["naturalWidth"], metadata["naturalHeight"] = asset.Width, asset.Height
+	}
+	node := map[string]any{
+		"id": id, "type": kind, "title": fileName, "position": map[string]any{"x": x - w/2, "y": y - h/2},
+		"width": w, "height": h, "metadata": metadata,
+	}
+	data["nodes"] = append(nodes, node)
+	return map[string]any{
+		"ok": true, "nodeId": id, "fileName": fileName, "width": asset.Width, "height": asset.Height,
+		"bytes": asset.Bytes, "assetId": asset.ID, "storageKey": storageKey, "node": node,
+	}, nil
+}
+
+func mergeCanvasImages(ctx context.Context, data map[string]any, nodes, edges []map[string]any, op string, args map[string]any, media *canvasOperationMedia) (map[string]any, error) {
 	ids := listIDs(args["imageNodeIds"])
 	if len(ids) < 2 || len(ids) > 25 {
 		return nil, errors.New("图片合并需要 2 至 25 个图片节点，请传 imageNodeIds")
@@ -487,8 +545,8 @@ func mergeCanvasImages(ctx context.Context, data map[string]any, nodes, edges []
 	if err != nil {
 		return nil, err
 	}
-	if createdStorageIDs != nil {
-		*createdStorageIDs = append(*createdStorageIDs, uploaded.ID)
+	if media != nil {
+		media.createdIDs = append(media.createdIDs, uploaded.ID)
 	}
 	w, h := imageNodeSize(out.Bounds().Dx(), out.Bounds().Dy())
 	maxRight, centerY := math.Inf(-1), 0.0

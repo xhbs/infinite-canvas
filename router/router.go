@@ -46,6 +46,10 @@ func New() *gin.Engine {
 	keys.POST("", gin.WrapF(handler.CanvasAPIKeys))
 	keys.DELETE("/:id", func(c *gin.Context) { handler.RevokeCanvasAPIKey(c.Writer, c.Request, c.Param("id")) })
 	api.GET("/v1/canvas/identity", middleware.CanvasKeyAuth, gin.WrapF(handler.CanvasIdentity))
+	api.POST("/v1/files/upload-tickets", middleware.CanvasKeyAuth, gin.WrapF(handler.CreateFileUploadTicket))
+	api.PUT("/v1/files/uploads/:id", func(c *gin.Context) {
+		handler.UploadFileWithTicket(c.Writer, c.Request, c.Param("id"))
+	})
 	v1 := api.Group("/v1", middleware.UserAuth)
 	v1.POST("/images/generations", gin.WrapF(handler.AIImagesGenerations))
 	v1.POST("/images/edits", gin.WrapF(handler.AIImagesEdits))
