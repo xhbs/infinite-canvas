@@ -45,7 +45,7 @@ import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { compactCanvasAgentSession, createCanvasAgentState, runCanvasAgent } from "../agent/canvas-agent-runtime";
-import { useCodexAgent, type UseCodexAgent } from "../agent/use-codex-agent";
+import type { UseCodexAgent } from "../agent/use-codex-agent";
 import type { CanvasAgentContext } from "../agent/canvas-agent-context";
 import type { CanvasAgentAction, CanvasAgentToolResult } from "../agent/canvas-agent-tools";
 import {
@@ -96,7 +96,6 @@ export type CanvasAssistantPanelProps = {
     width: number;
     fullPage?: boolean;
     codex: UseCodexAgent;
-    onBootstrap: () => void;
     onWidthChange: (width: number) => void;
     onFocusNode: (nodeId: string) => void;
     onSessionsChange: (sessions: CanvasAssistantSession[], activeSessionId: string | null) => void;
@@ -126,7 +125,6 @@ export function CanvasAssistantPanel({
     width,
     fullPage = false,
     codex,
-    onBootstrap,
     onWidthChange,
     onFocusNode,
     onSessionsChange,
@@ -370,10 +368,6 @@ export function CanvasAssistantPanel({
         });
         return () => codex.setApprovalHandler(null);
     }, [codex]);
-    // 连上桥时把面板切到 Codex 视图（原来由 use-codex-agent 内部的 onBootstrap 完成）。
-    useEffect(() => {
-        if (codex.status === "ready") onBootstrap();
-    }, [codex.status, onBootstrap]);
     const codexModel = codex.models.find((item) => item.model === agentConfig.codexModel) || codex.models.find((item) => item.isDefault) || codex.models[0];
     const effortLabels: Record<string, string> = { none: "不推理", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "超高" };
     const codexEffort = agentConfig.codexEffort || codexModel?.defaultReasoningEffort;

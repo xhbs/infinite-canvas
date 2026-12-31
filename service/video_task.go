@@ -138,8 +138,10 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 	} else {
 		saved, err = repository.SaveVideoTask(task)
 	}
-	if err == nil && (task.EmailNotificationStatus == "pending" || input.WorkflowRef == "" && !IsCompletedVideoTaskStatus(saved.Status) && !IsFailedVideoTaskStatus(saved.Status)) {
-		WakeVideoTaskPoller()
+	if err == nil {
+		if task.EmailNotificationStatus == "pending" || input.WorkflowRef == "" && !IsCompletedVideoTaskStatus(saved.Status) && !IsFailedVideoTaskStatus(saved.Status) {
+			WakeVideoTaskPoller()
+		}
 		_ = ArchiveVideoTask(saved)
 	}
 	return saved, err

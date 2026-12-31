@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-    createCodexAgentClient, discoverCodexAgentConnection, normalizeCodexEndpoint, readCodexAgentConfig, type CodexConnection, type CodexModel, type CodexRpcEvent, type CodexToolEvent,
+    createCodexAgentClient, normalizeCodexEndpoint, type CodexConnection, type CodexModel, type CodexRpcEvent, type CodexToolEvent,
 } from "@/services/api/codex-agent";
 import { canvasAgentSystemPrompt } from "@/services/api/canvas-agent";
 import type { CanvasAgentState } from "../types";
@@ -23,7 +23,6 @@ type ActiveRun = {
     buffer: CodexRpcEvent[]; messages: Map<string, string>; finished: boolean; controller: AbortController;
     finish: (error?: Error) => void;
 };
-const CONNECTION_KEY = "canvas-codex-connection";
 const defaultConnection = { endpoint: "http://127.0.0.1:3211", token: "" };
 const agentTools = [...CANVAS_AGENT_TOOLS, CANVAS_AGENT_SKILL_FILE_TOOL].map(({ function: tool }) => ({ name: tool.name, description: tool.description, inputSchema: tool.parameters }));
 const stopped = () => new DOMException("Agent 已停止", "AbortError");
@@ -40,7 +39,6 @@ export function useCodexAgent(options: {
     canvasId: string;
     executeTool: (action: CanvasAgentAction, signal: AbortSignal) => Promise<CanvasAgentToolResult>;
     onApproval: (request: CodexRpcEvent, signal: AbortSignal) => Promise<unknown>;
-    onBootstrap: () => void;
 }) {
     const [connection, setConnectionState] = useState<CodexConnection>(defaultConnection);
     const [models, setModels] = useState<CodexModel[]>([]);
@@ -66,6 +64,7 @@ export function useCodexAgent(options: {
         client.current = null;
         dispatch.current = null;
         setEnabled(false);
+        setConnectionState(defaultConnection);
         setStatus("idle");
         setError("");
     };
@@ -75,11 +74,7 @@ export function useCodexAgent(options: {
         setStatus("connecting");
         try {
             const value = { endpoint: normalizeCodexEndpoint(next.endpoint), token: next.token.trim() };
-            if (!value.token) {
-                await readCodexAgentConfig(value.endpoint);
-                throw new Error("已发现本地 Agent，请使用插件自动连接，或手动填写 Token");
-            }
-            try { localStorage.setItem(CONNECTION_KEY, JSON.stringify(value)); } catch { /* 仍允许当前页面连接 */ }
+            if (!value.token) throw new Error("请填写本地 Agent 的连接 Token");
             setConnectionState(value);
             setEnabled(true);
             setRetry((value) => value + 1);
@@ -92,45 +87,6 @@ export function useCodexAgent(options: {
             return false;
         }
     };
-    useEffect(() => {
-        let mounted = true;
-        let stored: CodexConnection | null = null;
-        try {
-            const value = JSON.parse(localStorage.getItem(CONNECTION_KEY) || "null");
-            if (value && typeof value.endpoint === "string" && typeof value.token === "string") {
-                stored = value;
-                setConnectionState(value);
-            }
-        } catch { /* 本地配置不可用时使用默认值 */ }
-        const bootstrap = () => {
-            const hash = window.location.hash.slice(1);
-            const params = new URLSearchParams(hash);
-            if (!params.has("agentUrl") && !params.has("agentToken")) return false;
-            const remaining = hash.split("&").filter((part) => !["agentUrl", "agentToken"].includes(new URLSearchParams(part).keys().next().value || "")).join("&");
-            window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + (remaining ? "#" + remaining : ""));
-            if (!params.get("agentUrl") || !params.get("agentToken")?.trim()) {
-                disconnect();
-                setError("自动连接链接缺少地址或 Token，请重新通过插件连接");
-                setStatus("error");
-                return true;
-            }
-            void connect({ endpoint: params.get("agentUrl")!, token: params.get("agentToken")! }).then((connected) => {
-                if (connected) latest.current.onBootstrap();
-            });
-            return true;
-        };
-        const hasHashConnection = bootstrap();
-        if (!hasHashConnection) {
-            void discoverCodexAgentConnection().then((discovered) => {
-                if (!mounted) return;
-                if (discovered) void connect(discovered);
-                else if (stored) void connect(stored);
-            });
-        }
-        window.addEventListener("hashchange", bootstrap);
-        return () => { mounted = false; connectionAttempt.current += 1; window.removeEventListener("hashchange", bootstrap); };
-    }, []);
-
     useEffect(() => {
         if (!enabled || !connection.token || !options.canvasId) return;
         try { normalizeCodexEndpoint(connection.endpoint); }

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import { GrokTtsVoiceSelect } from "@/components/grok-tts-voice-select";
 import { MiniMaxTtsVoiceSelect } from "@/components/minimax-tts-voice-select";
+import { CanvasAPIKeys } from "@/components/layout/canvas-api-keys";
 import { AccountChannels } from "@/components/layout/account-channels";
 import { ModelPicker } from "@/components/model-picker";
 import { fetchUserConfig, measureUserStorageProvider, syncUserModelConfig, syncUserStorageProvider } from "@/services/api/user-config";
@@ -204,7 +205,7 @@ export function AppConfigModal() {
             title={
                 <div>
                     <div className="text-lg font-semibold">配置与用户偏好</div>
-                    <div className="mt-1 text-xs font-normal text-[var(--muted-foreground)]">渠道、默认模型和画布行为</div>
+                    <div className="mt-1 text-xs font-normal text-[var(--muted-foreground)]">渠道、个人 API 密钥、默认模型和画布行为</div>
                 </div>
             }
             destroyOnHidden
@@ -221,6 +222,7 @@ export function AppConfigModal() {
         >
             <div className="pt-1">
                 {isConfigOpen && user ? <AccountChannels key={user.id} token={token} /> : <p>登录后可管理个人渠道</p>}
+                {isConfigOpen && user && <CanvasAPIKeys key={user.id} token={token} />}
                 {user && !preferencesReady ? <p>{preferencesStatus === "failed" ? "读取账号偏好失败，请重新打开配置" : "正在读取账号偏好…"}</p> : <Form layout="vertical" requiredMark={false}>
                     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                         {modelGroups.map((group) => (

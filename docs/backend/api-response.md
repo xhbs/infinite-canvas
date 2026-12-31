@@ -45,6 +45,12 @@ description: 业务接口统一响应结构与前端处理约定
 - 查询返回 `{ code: 0, data: { items: [...], total: 0 }, msg: "ok" }`。每条记录包含 `nodeId`、`taskId`、`stage`、`endpoint`、`method`、`model`、`channelName`、`status`、`failed`、`startedAt`、`completedAt`、`failedAt`、`durationMs`、`requestBody`、`responseBody`、`error` 等字段，按记录时间倒序排列。
 - 上报请求体上限为 2 MiB；解析或服务器写入失败返回非零业务 `code`。日志上报失败不改变生成结果。图片、视频生成和轮询日志不受“其他直连日志上报”开关控制。
 
+## 个人 API 密钥与 MCP
+
+- 使用网页登录会话调用 `GET /api/v1/api-keys`，返回当前账号的密钥列表，字段为 `id`、`name`、`createdAt`。向同一路径 POST `{ name }` 创建密钥，返回 `{ key, token }`，明文仅返回一次。`DELETE /api/v1/api-keys/:id` 撤销本账号的密钥。
+- MCP 按请求使用 `Authorization: Bearer <个人密钥>` 调用 `GET /api/v1/canvas/identity` 获取 `{ userId }`。失效密钥返回 HTTP 401。密钥可读写所属账号的画布项目、调用节点操作、读取有权访问的素材。管理密钥和后台管理均需网页登录身份。
+- 生成节点创建后，通过画布操作 `submit_generation` 按 `nodeId` 提交。相同请求重试需复用 `operationId`，服务从画布最近 128 条操作回执中查重。查看 `submitted`、`status` 和 `taskId` 判断提交结果，任务进度与生成结果由服务器写回节点。
+
 ## 账号渠道
 
 - 登录后调用 `GET /api/v1/channels`，返回当前账号可编辑的 `channels` 和可用目录 `modelChannel`。密钥留在服务器，客户端只收到空值。

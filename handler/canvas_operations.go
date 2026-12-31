@@ -31,7 +31,13 @@ func CanvasOperations(w http.ResponseWriter, r *http.Request, id string) {
 		Fail(w, "操作参数无效")
 		return
 	}
-	result, err := service.ExecuteCanvasOperationContext(r.Context(), user.ID, id, request.OperationID, request.ExpectedUpdatedAt, request.Name, request.Args)
+	var result map[string]any
+	var err error
+	if request.Name == "submit_generation" {
+		result, err = service.SubmitCanvasGeneration(r.Context(), user, id, request.OperationID, request.ExpectedUpdatedAt, request.Args, dispatchCanvasGeneration)
+	} else {
+		result, err = service.ExecuteCanvasOperationContext(r.Context(), user.ID, id, request.OperationID, request.ExpectedUpdatedAt, request.Name, request.Args)
+	}
 	if errors.Is(err, service.ErrCanvasProjectConflict) {
 		FailWithStatus(w, http.StatusConflict, err.Error())
 		return

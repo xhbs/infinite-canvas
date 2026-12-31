@@ -19,7 +19,6 @@ import { canUseGlobalStorage, collectImageStorageKeys, deleteImagePreviews, dele
 import { uploadLocalStorageFile } from "@/services/api/storage";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
 import { downloadRemoteMedia, readVideoMeta, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
-import { pushProjectMediaToBridge } from "@/services/canvas-bridge-media";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -62,7 +61,6 @@ import { CanvasConfigNodePanel } from "../components/canvas-config-node-panel";
 import { CanvasDirector } from "../components/canvas-director";
 import { CanvasDirectorNodePanel } from "../components/canvas-director-node-panel";
 import { CanvasAssistantPanel } from "../components/canvas-assistant-panel";
-import { CanvasBridgeStatus } from "../components/canvas-bridge-status";
 import { CanvasNodeContextMenu } from "../components/canvas-context-menu";
 import { CanvasImageMergeDialog } from "../components/canvas-image-merge-dialog";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "../components/canvas-node-angle-dialog";
@@ -764,7 +762,6 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             if (!active) return;
             const restoredNodes = await hydrateCanvasImages(resetNodes);
             if (!active) return;
-            void pushProjectMediaToBridge(restoredNodes); // canvas-bridge 媒体中继，可选：水化后补同步一次，不阻塞渲染
             for (const node of restoredNodes) {
                 const id = node.metadata?.clientTaskId;
                 if (!id) continue;
@@ -813,19 +810,6 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
         void restore();
         return () => { active = false; };
     }, [agentOnly, hydrated, openProject, projectId, router]);
-
-    useEffect(() => {
-        if (!projectLoaded) return;
-        const openFromLink = () => {
-            const params = new URLSearchParams(window.location.hash.slice(1));
-            if (!params.has("agentUrl") && !params.has("agentToken")) return;
-            setAssistantMounted(true);
-            setAgentPanel((current) => ({ ...current, open: true }));
-        };
-        openFromLink();
-        window.addEventListener("hashchange", openFromLink);
-        return () => window.removeEventListener("hashchange", openFromLink);
-    }, [projectLoaded, projectId]);
 
     useEffect(() => {
         if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
@@ -930,12 +914,6 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
         agentSelectionChannel?.addEventListener("message", onSelectionSync);
         return () => agentSelectionChannel?.removeEventListener("message", onSelectionSync);
     }, [agentOnly, projectId]);
-
-    useEffect(() => {
-        if (!agentOnly || !projectLoaded) return;
-        const params = new URLSearchParams(window.location.hash.slice(1));
-        if (params.has("agentUrl") || params.has("agentToken")) setAssistantMounted(true);
-    }, [agentOnly, projectLoaded]);
 
     useEffect(() => {
         if (!projectLoaded || !agentOnly) return;
@@ -4808,14 +4786,8 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
         [agentEffectiveConfig, appendImportedImageNode, createGroupFromSelection, currentProject?.title, deleteConnection, deleteNodes, focusCanvasPosition, getCanvasCenter, handleGenerateNode, isAiConfigReady, projectId, renameProject, resolvedAgentConfig.autoGenerateImage, resolvedAgentConfig.autoGenerateVideo, resolvedAgentConfig.autoGenerateAudio, updateProject],
     );
 
-    // 桥连接挂在画布页本身：页面一加载就向 canvas-bridge 注册，
-    // 不再依赖"先展开右侧 Agent 面板"这个前置动作。
     const codex = useCodexAgent({
         canvasId: projectId,
-        onBootstrap: () => {
-            setAssistantMounted(true);
-            setAgentPanel((current) => ({ ...current, open: true }));
-        },
         executeTool: (action, signal) => {
             signal.throwIfAborted();
             return executeCanvasAgentAction(action, []);
@@ -5171,7 +5143,6 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     width={agentPanel.width}
                     fullPage
                     codex={codex}
-                    onBootstrap={() => { if (resolvedAgentConfig.mode !== "codex") handleAgentConfigChange({ mode: "codex" }); }}
                     onWidthChange={(width) => setAgentPanel((current) => ({ ...current, width }))}
                     onFocusNode={focusNode}
                     onSessionsChange={handleAssistantSessionsChange}
@@ -5247,7 +5218,6 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
                     assistantCollapsed={!agentPanel.open}
-                    helper={<CanvasBridgeStatus agent={codex} />}
                     onExpandAssistant={() => {
                         window.open(`/canvas/${projectId}/agent`, "_blank", "noopener,noreferrer");
                     }}
@@ -5811,7 +5781,6 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     agentConfig={resolvedAgentConfig}
                     width={agentPanel.width}
                     codex={codex}
-                    onBootstrap={() => { if (resolvedAgentConfig.mode !== "codex") handleAgentConfigChange({ mode: "codex" }); }}
                     onWidthChange={(width) => setAgentPanel((current) => ({ ...current, width }))}
                     onFocusNode={focusNode}
                     onSessionsChange={handleAssistantSessionsChange}
@@ -6075,7 +6044,6 @@ function CanvasTopBar({
     onRedo,
     assistantCollapsed,
     onExpandAssistant,
-    helper,
 }: {
     title: string;
     compact: boolean;
@@ -6098,7 +6066,6 @@ function CanvasTopBar({
     onRedo: () => void;
     assistantCollapsed: boolean;
     onExpandAssistant: () => void;
-    helper?: React.ReactNode;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
@@ -6183,9 +6150,9 @@ function CanvasTopBar({
                 </div>
 
                 <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-                    {compact ? <Popover trigger="click" placement="bottomRight" content={<div className="canvas-topbar-actions flex max-w-[calc(100vw-48px)] flex-col gap-3">{helper}<UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} /></div>}>
+                    {compact ? <Popover trigger="click" placement="bottomRight" content={<div className="canvas-topbar-actions flex max-w-[calc(100vw-48px)] flex-col gap-3"><UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} /></div>}>
                         <button type="button" aria-label="更多画布操作" className="canvas-glass-action grid size-10 place-items-center rounded-lg" style={{ color: theme.node.text }}><MoreHorizontal className="size-5" /></button>
-                    </Popover> : <>{helper}<UserStatusActions
+                    </Popover> : <UserStatusActions
                         variant="canvas"
                         accountOpen={accountOpen}
                         onAccountOpenChange={setAccountOpen}
@@ -6195,7 +6162,7 @@ function CanvasTopBar({
                             setShortcutsOpen(true);
                             setAccountOpen(false);
                         }}
-                    /></>}
+                    />}
                     {assistantCollapsed ? (
                         <>
                             <span className="h-6 w-px" style={{ background: theme.toolbar.border }} />

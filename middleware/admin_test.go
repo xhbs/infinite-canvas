@@ -57,4 +57,32 @@ func TestCanvasAPITokenCannotAccessAdminRoutes(t *testing.T) {
 	if userResponse.Code != http.StatusNoContent {
 		t.Fatalf("Canvas API token user access status = %d, want %d", userResponse.Code, http.StatusNoContent)
 	}
+
+	admin, ok, err := repository.GetUserByUsername(config.Cfg.AdminUsername)
+	if err != nil || !ok {
+		t.Fatal("missing test admin", err)
+	}
+	key, token, err := service.CreateCanvasAPIKey(admin.ID, "Kettu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin.Username = "renamed"
+	if _, err := repository.SaveUser(admin); err != nil {
+		t.Fatal(err)
+	}
+	if owner, ok := service.CanvasAPIKeyUser(token); !ok || owner.ID != admin.ID || owner.Username != admin.Username {
+		t.Fatal("key lost its owner after rename")
+	}
+	if err := service.RevokeCanvasAPIKey("other", key.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := service.CanvasAPIKeyUser(token); !ok {
+		t.Fatal("another account revoked the key")
+	}
+	if err := service.RevokeCanvasAPIKey(admin.ID, key.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := service.CanvasAPIKeyUser(token); ok {
+		t.Fatal("revoked key accepted")
+	}
 }

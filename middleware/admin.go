@@ -22,7 +22,34 @@ func AdminAuth(c *gin.Context) {
 }
 
 func UserAuth(c *gin.Context) {
-	user, ok := authUser(c)
+	requireUser(c, authUser)
+}
+
+// 管理密钥必须使用网页登录会话，程序凭据不能签发新凭据。
+func SessionAuth(c *gin.Context) {
+	requireUser(c, jwtAuthUser)
+}
+
+func CanvasAuth(c *gin.Context) {
+	if strings.HasPrefix(c.GetHeader("Authorization"), "Bearer "+service.CanvasAPIKeyPrefix) {
+		CanvasKeyAuth(c)
+		return
+	}
+	UserAuth(c)
+}
+
+func CanvasKeyAuth(c *gin.Context) {
+	requireUser(c, func(c *gin.Context) (model.AuthUser, bool) {
+		token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+		if !ok {
+			return model.AuthUser{}, false
+		}
+		return service.CanvasAPIKeyUser(token)
+	})
+}
+
+func requireUser(c *gin.Context, authenticate func(*gin.Context) (model.AuthUser, bool)) {
+	user, ok := authenticate(c)
 	if !ok || user.Role == model.UserRoleGuest {
 		handler.FailWithStatus(c.Writer, http.StatusUnauthorized, "未登录或权限不足")
 		c.Abort()

@@ -25,10 +25,10 @@ func New() *gin.Engine {
 	api.GET("/auth/me", middleware.OptionalAuth, gin.WrapF(handler.CurrentUser))
 	api.GET("/settings", gin.WrapF(handler.Settings))
 	api.GET("/storage/config", gin.WrapF(handler.StorageConfig))
-	api.GET("/files/:id", middleware.UserAuth, func(c *gin.Context) {
+	api.GET("/files/:id", middleware.CanvasAuth, func(c *gin.Context) {
 		handler.FileInfo(c.Writer, c.Request, c.Param("id"))
 	})
-	api.GET("/files/:id/content", middleware.UserAuth, func(c *gin.Context) {
+	api.GET("/files/:id/content", middleware.CanvasAuth, func(c *gin.Context) {
 		handler.FileContent(c.Writer, c.Request, c.Param("id"))
 	})
 	api.POST("/ai/autodl/workflows", middleware.UserAuth, gin.WrapF(handler.AutoDLWorkflows))
@@ -41,6 +41,11 @@ func New() *gin.Engine {
 	anonymousFiles.DELETE("/:id", func(c *gin.Context) {
 		handler.DeleteFile(c.Writer, c.Request, c.Param("id"))
 	})
+	keys := api.Group("/v1/api-keys", middleware.SessionAuth)
+	keys.GET("", gin.WrapF(handler.CanvasAPIKeys))
+	keys.POST("", gin.WrapF(handler.CanvasAPIKeys))
+	keys.DELETE("/:id", func(c *gin.Context) { handler.RevokeCanvasAPIKey(c.Writer, c.Request, c.Param("id")) })
+	api.GET("/v1/canvas/identity", middleware.CanvasKeyAuth, gin.WrapF(handler.CanvasIdentity))
 	v1 := api.Group("/v1", middleware.UserAuth)
 	v1.POST("/images/generations", gin.WrapF(handler.AIImagesGenerations))
 	v1.POST("/images/edits", gin.WrapF(handler.AIImagesEdits))
@@ -117,12 +122,13 @@ func New() *gin.Engine {
 	v1.POST("/workflow-tasks", gin.WrapF(handler.CreateWorkflowTask))
 	v1.GET("/workflow-tasks/:id", func(c *gin.Context) { handler.GetWorkflowTask(c.Writer, c.Request, c.Param("id")) })
 	v1.POST("/user-config/storage", gin.WrapF(handler.SaveUserStorageProvider))
-	v1.GET("/canvas/projects", gin.WrapF(handler.UserCanvasProjects))
-	v1.GET("/canvas/projects/:id", func(c *gin.Context) {
+	canvas := api.Group("/v1/canvas", middleware.CanvasAuth)
+	canvas.GET("/projects", gin.WrapF(handler.UserCanvasProjects))
+	canvas.GET("/projects/:id", func(c *gin.Context) {
 		handler.GetCanvasProject(c.Writer, c.Request, c.Param("id"))
 	})
-	v1.POST("/canvas/projects", gin.WrapF(handler.SaveUserCanvasProject))
-	v1.POST("/canvas/projects/:id/operations", func(c *gin.Context) {
+	canvas.POST("/projects", gin.WrapF(handler.SaveUserCanvasProject))
+	canvas.POST("/projects/:id/operations", func(c *gin.Context) {
 		handler.CanvasOperations(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.POST("/canvas/projects/delete", gin.WrapF(handler.DeleteUserCanvasProjects))

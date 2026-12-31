@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -117,7 +116,7 @@ func RegisterComfyBridge(scope, ownerID, name string) (ComfyBridgeRegistration, 
 	}
 	token := hex.EncodeToString(secret)
 	now := time.Now()
-	bridge := model.ComfyBridge{ID: uuid.NewString(), OwnerScope: scope, OwnerID: ownerID, Name: name, TokenHash: comfyBridgeTokenHash(token), Enabled: true, CreatedAt: now, UpdatedAt: now}
+	bridge := model.ComfyBridge{ID: uuid.NewString(), OwnerScope: scope, OwnerID: ownerID, Name: name, TokenHash: accessTokenHash(token), Enabled: true, CreatedAt: now, UpdatedAt: now}
 	if err := repository.SaveComfyBridge(bridge); err != nil {
 		return ComfyBridgeRegistration{}, err
 	}
@@ -161,7 +160,7 @@ func AuthenticateComfyBridge(token string) (model.ComfyBridge, error) {
 	if len(token) != 64 {
 		return model.ComfyBridge{}, errors.New("Bridge Token 无效")
 	}
-	bridge, err := repository.GetComfyBridgeByTokenHash(comfyBridgeTokenHash(token))
+	bridge, err := repository.GetComfyBridgeByTokenHash(accessTokenHash(token))
 	if err != nil || !bridge.Enabled {
 		return model.ComfyBridge{}, errors.New("Bridge Token 无效")
 	}
@@ -427,9 +426,4 @@ func comfyBridgeSummary(bridge model.ComfyBridge) ComfyBridgeSummary {
 		_ = json.Unmarshal([]byte(bridge.CapabilitiesJSON), &summary.Capabilities)
 	}
 	return summary
-}
-
-func comfyBridgeTokenHash(token string) string {
-	hash := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(hash[:])
 }

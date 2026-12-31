@@ -16,7 +16,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-启动前，在 .env 中将管理员密码与 JWT_SECRET 换成互相独立的长随机值。如果 Kettu 或其他程序需要调用画布 API，另外为 CANVAS_API_TOKEN 设置独立的长随机值。API 令牌用于服务器调用用户 API，后台管理使用管理员账号登录。
+启动前，在 .env 中将管理员密码与 JWT_SECRET 换成互相独立的长随机值。CANVAS_API_TOKEN 仅供旧版直接 API 集成使用。
 
 启动后访问：
 
@@ -33,15 +33,17 @@ http://localhost:3000
 
 ## Kettu 与程序接入
 
-先在 .env 设置 CANVAS_API_TOKEN、CANVAS_MCP_TOKEN 和 CANVAS_WEB_URL，再启用 MCP：
+在 .env 中将 CANVAS_WEB_URL 设置为画布的公开根地址，再启用 MCP。
 
 ~~~bash
 docker compose --profile mcp up -d
 ~~~
 
-MCP 默认仅监听服务器的 127.0.0.1:3213，服务器上运行的 Kettu 连接 http://127.0.0.1:3213/mcp。MCP 客户端使用 CANVAS_MCP_TOKEN 作为 HTTP Bearer 令牌，MCP 服务使用 CANVAS_API_TOKEN 调用画布 API。Kettu 如运行于同一 Docker 网络中的另一个容器，可连接 http://canvas-mcp:3213/mcp。关闭 MCP 仍可通过网页和 API 使用画布。
+Docker 默认将 MCP 映射到服务器的 127.0.0.1:3213。将公开 HTTPS 地址的 /mcp 反向代理到 http://127.0.0.1:3213/mcp，并转发 Authorization 请求头。同一 Docker 网络中的客户端也可使用 http://canvas-mcp:3213/mcp。
 
-MCP 路径导入只读取 data/mcp-import 目录。浏览器上传的图片和视频写入服务器持久化数据目录，其他设备通过有权访问的画布文件 URL 获取。HTTPS 反向代理需要转发事件流、媒体上传与视频 Range 请求。
+每个用户在画布「配置与用户偏好」中创建个人 API 密钥，在 Kettu 选择 Streamable HTTP，填写 MCP 地址和完整的 Authorization 值。升级后将客户端的旧共享令牌替换为个人密钥，详见 [MCP 接入](../../canvas-mcp/README.md)。
+
+MCP 路径导入只读取 data/mcp-import 下按当前用户 ID 命名的子目录，已有导入文件需按归属放入对应子目录。浏览器上传的图片和视频写入服务器持久化数据目录，其他设备通过有权访问的画布文件 URL 获取。HTTPS 反向代理需要转发事件流、媒体上传与视频 Range 请求。
 
 ## 数据备份
 

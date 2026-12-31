@@ -30,8 +30,6 @@ services:
     environment:
       CANVAS_API_URL: http://app:8080
       CANVAS_WEB_URL: ${CANVAS_WEB_URL:-http://localhost:3000}
-      CANVAS_API_TOKEN: ${CANVAS_API_TOKEN:?Set CANVAS_API_TOKEN in .env before starting MCP}
-      CANVAS_MCP_TOKEN: ${CANVAS_MCP_TOKEN:-${CANVAS_API_TOKEN}}
       CANVAS_IMPORT_ROOT: /imports
       PORT: "3213"
       HOST: 0.0.0.0

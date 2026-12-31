@@ -77,12 +77,7 @@ func ExecuteCanvasOperationContext(ctx context.Context, userID, projectID, opera
 		if applyErr != nil {
 			return applyErr
 		}
-		operations, _ := current["_operationResults"].([]any)
-		operations = append(operations, map[string]any{"id": operationID, "name": name, "args": args, "result": result})
-		if len(operations) > 128 {
-			operations = operations[len(operations)-128:]
-		}
-		current["_operationResults"] = operations
+		recordCanvasOperation(current, operationID, name, args, result)
 		return nil
 	})
 	if err != nil {
@@ -129,6 +124,15 @@ func ExecuteCanvasOperationContext(ctx context.Context, userID, projectID, opera
 	}
 	result["projectId"], result["updatedAt"] = latest["id"], latest["updatedAt"]
 	return result, nil
+}
+
+func recordCanvasOperation(current map[string]any, operationID, name string, args, result map[string]any) {
+	operations, _ := current["_operationResults"].([]any)
+	operations = append(operations, map[string]any{"id": operationID, "name": name, "args": args, "result": result})
+	if len(operations) > 128 {
+		operations = operations[len(operations)-128:]
+	}
+	current["_operationResults"] = operations
 }
 
 func cachedCanvasOperation(data map[string]any, id, name string, args map[string]any) (map[string]any, error) {
@@ -239,7 +243,12 @@ func applyCanvasOperation(ctx context.Context, data map[string]any, op, name str
 			config = map[string]any{"autoGenerateImage": true, "autoGenerateVideo": false, "autoGenerateAudio": false}
 		}
 		styles, _ := ListCurrentUserStyles(ctx)
-		return map[string]any{"ok": true, "config": config, "styles": styles}, nil
+		user, _ := UserFromContext(ctx)
+		prefs, channels, err := canvasGenerationConfig(user.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "config": config, "styles": styles, "preferences": prefs, "channels": channels}, nil
 	case "query_canvas_nodes":
 		return queryCanvasNodes(nodes, args), nil
 	case "get_node", "get_generation_task", "get_media_task_status":
@@ -1067,7 +1076,7 @@ func createCanvasMedia(data map[string]any, nodes, edges []map[string]any, op, n
 		}
 	}
 	meta := map[string]any{"prompt": prompt, "status": "idle", "excludeUpstreamText": true}
-	for _, key := range []string{"size", "count", "seconds", "generateAudio", "voice", "instructions", "styleId", "voicePresetId", "model"} {
+	for _, key := range []string{"size", "count", "seconds", "generateAudio", "voice", "instructions", "styleId", "voicePresetId", "model", "channelId", "workflowRef"} {
 		if value, ok := args[key]; ok {
 			meta[key] = value
 		}

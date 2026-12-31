@@ -39,6 +39,7 @@ description: 当前后端主要数据表与字段说明
 - `comfy_bridges`
 - `comfy_bridge_requests`
 - `canvas_projects`
+- `canvas_api_keys`
 - `user_configs`
 - `storage_objects`
 - `ai_call_logs`
@@ -130,6 +131,10 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 | `extra` | json | 扩展信息，第三方资料按平台命名空间保存，如 `linuxDo` |
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
+
+### canvas_api_keys
+
+个人 API 密钥。主键 `id`，归属账号 `user_id` 建索引，`name` 为显示名，`token_hash` 为带唯一索引的单向摘要，`created_at` 为创建时间。撤销时按账号和密钥 ID 删除记录。删除用户时在同一事务中清理所属密钥。
 
 ### user_configs
 
