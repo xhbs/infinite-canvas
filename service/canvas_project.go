@@ -49,31 +49,35 @@ func MutateCanvasProject(
 		return nil, ErrCanvasProjectNotFound
 	}
 	project, err := repository.MutateUserCanvasProject(userID, projectID, expectedUpdatedAt, func(project *model.CanvasProject) error {
-		var data map[string]any
-		decoder := json.NewDecoder(strings.NewReader(project.ProjectData))
-		decoder.UseNumber() // 保留其他节点中超过浮点精度的整数种子。
-		if err := decoder.Decode(&data); err != nil || data == nil {
-			return errors.New("画布项目数据无效")
-		}
-		if err := mutate(data); err != nil {
-			return err
-		}
-		project.UpdatedAt = nextCanvasProjectVersion(project.UpdatedAt)
-		data["id"] = project.ID
-		data["createdAt"] = project.CreatedAt
-		data["updatedAt"] = project.UpdatedAt
-		encoded, err := json.Marshal(data)
-		if err != nil {
-			return err
-		}
-		project.ProjectData = string(encoded)
-		return nil
+		return mutateCanvasProjectData(project, mutate)
 	})
 	if err != nil {
 		return nil, err
 	}
 	PublishCanvasChange(project.UserID, project.ID, project.UpdatedAt)
 	return json.RawMessage(project.ProjectData), nil
+}
+
+func mutateCanvasProjectData(project *model.CanvasProject, mutate func(map[string]any) error) error {
+	var data map[string]any
+	decoder := json.NewDecoder(strings.NewReader(project.ProjectData))
+	decoder.UseNumber() // 保留其他节点中超过浮点精度的整数种子。
+	if err := decoder.Decode(&data); err != nil || data == nil {
+		return errors.New("画布项目数据无效")
+	}
+	if err := mutate(data); err != nil {
+		return err
+	}
+	project.UpdatedAt = nextCanvasProjectVersion(project.UpdatedAt)
+	data["id"] = project.ID
+	data["createdAt"] = project.CreatedAt
+	data["updatedAt"] = project.UpdatedAt
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	project.ProjectData = string(encoded)
+	return nil
 }
 
 func canvasProjectFromRaw(
@@ -146,6 +150,27 @@ func SaveCurrentUserCanvasProject(
 	if err != nil {
 		return nil, err
 	}
+	if expectedUpdatedAt != "" {
+		var incoming map[string]any
+		decoder := json.NewDecoder(strings.NewReader(project.ProjectData))
+		decoder.UseNumber()
+		if err := decoder.Decode(&incoming); err != nil {
+			return nil, err
+		}
+		return MutateCanvasProject(user.ID, project.ID, expectedUpdatedAt, func(current map[string]any) error {
+			preserveVideoTaskFields(current, incoming)
+			// MCP 的操作回执用于识别重复提交，整图保存不能替换它。
+			delete(incoming, "_operationResults")
+			if results, ok := current["_operationResults"]; ok {
+				incoming["_operationResults"] = results
+			}
+			clear(current)
+			for key, value := range incoming {
+				current[key] = value
+			}
+			return nil
+		})
+	}
 	// The server owns the version; a client clock must never decide which edit wins.
 	var data map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &data); err != nil {
@@ -154,10 +179,8 @@ func SaveCurrentUserCanvasProject(
 	project.UpdatedAt = nextCanvasProjectVersion(expectedUpdatedAt)
 	data["id"], _ = json.Marshal(project.ID)
 	data["updatedAt"], _ = json.Marshal(project.UpdatedAt)
-	if expectedUpdatedAt == "" {
-		project.CreatedAt = project.UpdatedAt
-		data["createdAt"], _ = json.Marshal(project.CreatedAt)
-	}
+	project.CreatedAt = project.UpdatedAt
+	data["createdAt"], _ = json.Marshal(project.CreatedAt)
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return nil, err

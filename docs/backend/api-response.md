@@ -57,6 +57,12 @@ description: 业务接口统一响应结构与前端处理约定
 - 5 分钟内向该地址发送一次 `PUT`，携带返回的临时 `Authorization` 请求头，请求体为原文件字节。服务验收凭据后立即消费，校验签发密钥、文件格式和大小，再由现有存储服务保存。成功返回 `{ assetId, fileName, bytes, mimeType }`。凭据无效、已消费、过期或原密钥已撤销时返回 HTTP 401，文件过大返回 413，内容无效返回 400。
 - 在项目 `operations` 接口调用 `import_asset`，参数为 `{ assetId, fileName? }`。后端校验素材和画布的账号归属，通过文件索引创建图片、视频或音频节点，返回 `nodeId` 和 `storageKey`。重试导入时保持相同的 `operationId` 和参数。
 
+## 画布视频生成
+
+- 网页通过 `POST /api/v1/videos` 提交，使用 `X-Canvas-Project-Id`、`X-Canvas-Node-Id`、`X-Video-Task-Source: canvas` 和 `X-Client-Video-Task-ID` 标识任务。JSON 的 `_canvasVideo` 对象或同名表单字段中的 JSON 字符串只供画布后端读取。工作流通过 `POST /api/v1/workflow-tasks` 的 `canvasVideo` 对象提交相同参数。
+- `options` 携带生成参数。重试或覆盖时，`previousTaskId` 传节点最近一次的 `clientTaskId`。从已有节点生成子节点时，传 `parentId`、`title`、`position`、`width`、`height`。后端创建子节点及连线，维护任务进度和结果。
+- 普通视频渠道遇到同一节点的进行中任务时返回已有任务。任务结束后，旧页面提交的上次任务 ID 与当前节点不一致时，后端拒绝提交。网页通过画布事件读取最新节点，普通画布保存只提交用户编辑，版本冲突仍返回 HTTP 409。
+
 ## 账号渠道
 
 - 登录后调用 `GET /api/v1/channels`，返回当前账号可编辑的 `channels` 和可用目录 `modelChannel`。密钥留在服务器，客户端只收到空值。

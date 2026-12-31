@@ -242,7 +242,19 @@ func SubmitCanvasGeneration(ctx context.Context, user model.AuthUser, projectID,
 			return ErrCanvasProjectConflict
 		}
 		meta := canvasNodeMetadata(node)
-		meta["status"], meta["progress"], meta["errorDetails"] = "loading", 0, nil
+		if input.ExpectedCapability == "video" {
+			backend := "account"
+			if input.Ref.WorkflowID != "" {
+				backend = "workflow"
+			}
+			video := &CanvasVideoInput{PreviousTaskID: str(meta["clientTaskId"])}
+			if err := beginCanvasVideo(current, input.NodeID, input.ClientTaskID, taskID, backend, video); err != nil {
+				return err
+			}
+			meta = canvasNodeMetadata(node)
+		} else {
+			meta["status"], meta["progress"], meta["errorDetails"] = "loading", 0, nil
+		}
 		meta["submissionId"] = taskID
 		node["metadata"] = meta
 		recordCanvasOperation(current, op, name, args, result)
@@ -282,6 +294,11 @@ func SubmitCanvasGeneration(ctx context.Context, user model.AuthUser, projectID,
 			if meta["submissionId"] == taskID {
 				delete(meta, "submissionId")
 				if err != nil && meta["status"] == "loading" {
+					if input.ExpectedCapability == "video" {
+						delete(meta, "videoPreparationStage")
+						meta["videoTaskStatus"] = "failed"
+						meta["videoTaskTerminal"] = true
+					}
 					meta["status"], meta["errorDetails"] = "error", result["error"]
 				}
 			}

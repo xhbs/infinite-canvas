@@ -261,22 +261,23 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 
 ### video_tasks
 
-视频生成任务表。后端创建视频任务后写入该表，后台轮询器每 5 秒统一查询未完成任务并更新进度、完成地址或失败详情；前端刷新、切换页面或关闭浏览器不会影响后端继续轮询。
+视频生成任务表。画布通过普通视频渠道生成时，后端在同一事务内标记节点并写入 `submitting` 记录，再处理参考素材、扣费和调用上游。同一账号、项目和节点上的并发提交复用进行中的记录。收到上游回执后，后端独立轮询并将结果写入对应节点。提交时每 30 秒更新心跳，超过 2 分钟没有心跳的提交标记为失败，避免自动重发造成重复计费。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `id` | string | 主键，本地任务 ID，优先使用上游 task ID |
+| `id` | string | 主键，画布普通视频使用客户端请求 ID 或服务端分配的 ID，工作流使用工作流任务 ID |
 | `user_id` | string | 用户 ID |
 | `user_display_name` | string | 用户显示名 |
 | `model` | string | 模型名称 |
 | `channel_id` | string | 模型渠道 ID |
 | `channel_name` | string | 模型渠道名称 |
 | `source` | string | 任务来源：`video-workbench`、`canvas`、`workflow` |
+| `project_id` | string | 画布项目 ID |
 | `source_id` | string | 来源内 ID，画布任务记录画布节点 ID，视频创作台为空 |
 | `upstream_task_id` | string | 上游任务 ID |
 | `workflow_ref` | text | 仅新工作流任务使用的渠道/条目精确引用；旧视频任务为空 |
 | `upstream_video_id` | string | 上游视频 ID，例如 Agnes 的 `video_...` |
-| `status` | string | 状态：`queued`、`processing`、`completed`、`failed` |
+| `status` | string | 状态包括 `submitting`、`queued`、`processing`、`running`、`in_progress`、`unknown`、`completed`、`failed`、`cancelled` |
 | `progress` | number | 生成进度，0-100 |
 | `seconds` | string | 视频秒数 |
 | `size` | string | 视频尺寸 |

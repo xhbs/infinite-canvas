@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -56,6 +58,38 @@ func DeleteUserVideoTask(w http.ResponseWriter, r *http.Request, id string) {
 	OK(w, map[string]any{"deleted": true})
 }
 
+// 画布参数与供应商参数分开读取，前者不会转发到模型渠道。
+func readCanvasVideoInput(body []byte, contentType string) (*service.CanvasVideoInput, error) {
+	var input service.CanvasVideoInput
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		_, params, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			return nil, err
+		}
+		reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+		for {
+			part, err := reader.NextPart()
+			if err == io.EOF {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if part.FormName() == "_canvasVideo" {
+				if err := json.NewDecoder(part).Decode(&input); err != nil {
+					return nil, err
+				}
+				return &input, nil
+			}
+		}
+	}
+	var payload struct {
+		Video *service.CanvasVideoInput `json:"_canvasVideo"`
+	}
+	err := json.Unmarshal(body, &payload)
+	return payload.Video, err
+}
+
 func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 	startedAt := time.Now()
 	body, contentType, modelName, err := readAIRequest(r)
@@ -69,8 +103,36 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "未登录或权限不足")
 		return
 	}
-	if clientTaskID := readClientVideoTaskID(r); clientTaskID != "" {
-		if existing, found, existingErr := service.GetUserVideoTask(user.ID, clientTaskID); existingErr == nil && found {
+	clientID := readClientVideoTaskID(r)
+	projectID := strings.TrimSpace(r.Header.Get("X-Canvas-Project-Id"))
+	nodeID := readVideoTaskSourceID(r)
+	if projectID != "" && nodeID != "" && readVideoTaskSource(r) == "canvas" {
+		input, err := readCanvasVideoInput(body, contentType)
+		if err != nil {
+			Fail(w, "视频节点参数无效")
+			return
+		}
+		task, claimed, err := service.ReserveCanvasVideoTask(user.ID, projectID, nodeID, clientID, modelName, input)
+		if err != nil {
+			FailError(w, err)
+			return
+		}
+		if !claimed {
+			OK(w, service.VideoTaskResponse(task))
+			return
+		}
+		r.Header.Set("X-Client-Video-Task-ID", task.ID)
+		defer service.FinishVideoSubmission(task, "")
+		done := make(chan struct{})
+		defer close(done)
+		go keepCanvasTaskLease("video", task.ID, done)
+	} else if clientID != "" {
+		existing, found, err := service.GetUserVideoTask(user.ID, clientID)
+		if err != nil {
+			FailError(w, err)
+			return
+		}
+		if found {
 			OK(w, service.VideoTaskResponse(existing))
 			return
 		}

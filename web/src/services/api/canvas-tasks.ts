@@ -11,14 +11,28 @@ export async function getCanvasProject(token: string, projectId: string) {
     return apiGet<CanvasProject>(`/api/v1/canvas/projects/${encodeURIComponent(projectId)}`, undefined, token);
 }
 
+export const videoTaskFields = [
+    "status", "progress", "startedAt", "durationMs", "errorDetails", "taskBackend", "clientTaskId", "submissionId",
+    "videoGenerationParentId", "videoTaskId", "videoTaskVideoId", "videoPreparationStage", "videoTaskStatus", "videoTaskTerminal",
+    "videoPollingError", "videoTaskTranslation", "upstreamVideoUrl", "content", "storageKey", "mimeType",
+    "bytes", "videoDraftTaskId", "videoDraft",
+] as const;
+
 export async function saveCanvasProject(
     token: string,
     project: CanvasProject,
     expectedUpdatedAt: string,
 ) {
+    const nodes = project.nodes.map((node) => {
+        if (!expectedUpdatedAt || node.type !== "video" || !node.metadata?.clientTaskId) return node;
+        // 节点编辑只提交可编辑属性，任务和结果由后端从当前画布保留。
+        const metadata = { ...node.metadata };
+        for (const key of videoTaskFields) delete metadata[key];
+        return { ...node, metadata };
+    });
     return apiPost<CanvasProject>(
         "/api/v1/canvas/projects",
-        { data: project, expectedUpdatedAt },
+        { data: { ...project, nodes }, expectedUpdatedAt },
         token,
     );
 }

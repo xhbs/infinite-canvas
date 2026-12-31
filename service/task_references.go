@@ -132,6 +132,7 @@ func (refs *TaskReferences) jsonBody(body []byte) ([]byte, error) {
 	if decoder.Decode(&payload) != nil || payload == nil {
 		return body, nil
 	}
+	delete(payload, "_canvasVideo")
 	if _, err := refs.rewrite(payload, false); err != nil {
 		return nil, err
 	}
@@ -295,6 +296,9 @@ func (refs *TaskReferences) multipart(body []byte, contentType string) ([]byte, 
 			return nil, "", errors.New("读取参考素材表单失败")
 		}
 		key := part.FormName()
+		if key == "_canvasVideo" {
+			continue
+		}
 		isFile := part.FileName() != ""
 		media := referenceMediaField(key)
 		if !refs.chengmeng && ((!media && key != "element_list") || isFile && !refs.config.Enabled && !refs.inlineFiles) {

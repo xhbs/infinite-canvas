@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"errors"
+
 	"github.com/tigerowo/infinite-canvas/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -29,6 +31,73 @@ func SaveFailedTranslatedVideoTask(task model.VideoTask, refundLog model.CreditL
 		refundLog.Balance = user.Credits
 		return tx.Create(&refundLog).Error
 	})
+}
+
+// 先在画布行锁内占用节点，再出事务调用上游。SQLite 使用 BEGIN IMMEDIATE。
+func ReserveCanvasVideoTask(task model.VideoTask, claim func(*model.CanvasProject) error) (model.VideoTask, bool, error) {
+	db, err := DB()
+	if err != nil {
+		return model.VideoTask{}, false, err
+	}
+	var existing model.VideoTask
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var project model.CanvasProject
+		if err := activeCanvasProject(tx, task.UserID, task.ProjectID).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&project).Error; err != nil {
+			return err
+		}
+		active := []string{"submitting", "queued", "processing", "running", "in_progress", "unknown"}
+		result := tx.Where("user_id = ? AND (id = ? OR (project_id = ? AND source_id = ? AND status IN ?))", task.UserID, task.ID, task.ProjectID, task.SourceID, active).Order("created_at DESC").Limit(1).Find(&existing)
+		if result.Error != nil || result.RowsAffected != 0 {
+			return result.Error
+		}
+		oldVersion := project.UpdatedAt
+		if err := claim(&project); err != nil {
+			return err
+		}
+		if err := updateCanvasProject(tx, project, oldVersion); err != nil {
+			return err
+		}
+		return tx.Create(&task).Error
+	})
+	if err != nil {
+		return model.VideoTask{}, false, err
+	}
+	if existing.ID != "" {
+		return existing, false, nil
+	}
+	return task, true, nil
+}
+
+func TouchVideoSubmission(id, stamp string) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Model(&model.VideoTask{}).Where("id = ? AND status = ?", id, "submitting").Update("updated_at", stamp).Error
+}
+
+func StaleVideoSubmissions(before string) ([]model.VideoTask, error) {
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	var tasks []model.VideoTask
+	err = db.Where("status = ? AND updated_at < ?", "submitting", before).Limit(100).Find(&tasks).Error
+	return tasks, err
+}
+
+func FailUnsubmittedVideoTask(task model.VideoTask, staleBefore string) (bool, error) {
+	db, err := DB()
+	if err != nil {
+		return false, err
+	}
+	query := db.Model(&model.VideoTask{}).Where("user_id = ? AND id = ? AND status = ?", task.UserID, task.ID, "submitting")
+	if staleBefore != "" {
+		// 扫描后可能刚好收到心跳，更新时再次确认租约已过期。
+		query = query.Where("updated_at < ?", staleBefore)
+	}
+	result := query.Select("Status", "CompletedAt", "UpdatedAt", "Error").Updates(&task)
+	return result.RowsAffected > 0, result.Error
 }
 
 func SaveVideoTask(task model.VideoTask) (model.VideoTask, error) {
@@ -82,10 +151,10 @@ func GetUserVideoTask(userID string, id string) (model.VideoTask, bool, error) {
 	}
 	var task model.VideoTask
 	err = db.First(&task, "user_id = ? AND (id = ? OR upstream_task_id = ? OR upstream_video_id = ?)", userID, id, id, id).Error
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return model.VideoTask{}, false, nil
 	}
-	return task, true, nil
+	return task, err == nil, err
 }
 
 func ListUserVideoTasks(userID string, source string, limit int) ([]model.VideoTask, error) {

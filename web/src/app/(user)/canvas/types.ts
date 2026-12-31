@@ -190,6 +190,8 @@ export type CanvasNodeMetadata = {
     imageTaskResultId?: string;
     audioTaskId?: string;
     audioTaskResultId?: string;
+    submissionId?: string;
+    videoGenerationParentId?: string;
     videoTaskId?: string;
     videoDraft?: boolean;
     videoDraftTaskId?: string;

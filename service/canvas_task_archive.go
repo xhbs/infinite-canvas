@@ -88,7 +88,24 @@ func ArchiveVideoTask(task model.VideoTask) error {
 		return nil
 	}
 	return archiveCanvasTask(task.UserID, task.ProjectID, task.SourceID, task.Status, task.Progress, task.ID, []string{task.VideoURL}, task.Error, func(metadata map[string]any, url string) {
+		delete(metadata, "videoPreparationStage")
+		metadata["videoTaskStatus"] = task.Status
+		metadata["videoTaskTerminal"] = IsCompletedVideoTaskStatus(task.Status) || IsFailedVideoTaskStatus(task.Status) || url != ""
+		if metadata["videoTaskTerminal"] == true {
+			delete(metadata, "videoGenerationParentId")
+		}
+		metadata["videoPollingError"] = false
+		if task.WorkflowRef == "" {
+			metadata["clientTaskId"] = task.ID
+			metadata["taskBackend"] = "account"
+		}
+		if task.Seconds != "" {
+			metadata["seconds"] = task.Seconds
+		}
 		metadata["videoTaskId"] = firstVideoTaskValue(task.UpstreamTaskID, task.ID)
+		if metadata["videoDraft"] == true {
+			metadata["videoDraftTaskId"] = metadata["videoTaskId"]
+		}
 		metadata["videoTaskVideoId"] = task.UpstreamVideoID
 		metadata["upstreamVideoUrl"] = firstVideoTaskValue(task.UpstreamVideoURL, task.VideoURL)
 		metadata["storageKey"] = canvasStorageKeyForURL(url, task.StorageKey)
@@ -97,6 +114,8 @@ func ArchiveVideoTask(task model.VideoTask) error {
 		metadata["content"] = url
 	})
 }
+
+var errSkipVideoArchive = errors.New("视频任务已被替换或结束")
 
 func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, taskID string, urls []string, failure string, apply func(map[string]any, string)) error {
 	urls = uniqueCanvasTaskURLs(urls...)
@@ -118,8 +137,24 @@ func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, t
 			return nil
 		}
 		metadata := canvasNodeMetadata(target)
+		if target["type"] == "video" {
+			// 重新生成后，只允许当前任务回写这个节点。
+			clientID := str(metadata["clientTaskId"])
+			if clientID != "" && clientID != taskID && workflowTaskID(userID, "video", clientID) != taskID {
+				return errSkipVideoArchive
+			}
+			if metadata["status"] == "stopped" && status != "cancelled" && status != "canceled" {
+				return errSkipVideoArchive
+			}
+			if metadata["status"] == "success" && str(metadata["content"]) != "" && !IsCompletedVideoTaskStatus(status) {
+				return errSkipVideoArchive
+			}
+		}
 		terminal := IsCompletedVideoTaskStatus(status) || len(urls) > 0
-		if IsFailedVideoTaskStatus(status) || (terminal && len(urls) == 0) {
+		if status == "cancelled" || status == "canceled" {
+			metadata["status"] = "stopped"
+			delete(metadata, "errorDetails")
+		} else if IsFailedVideoTaskStatus(status) || (terminal && len(urls) == 0) {
 			metadata["status"] = "error"
 			metadata["errorDetails"] = firstVideoTaskValue(failure, "生成失败")
 		} else if terminal {
@@ -184,6 +219,9 @@ func archiveCanvasTask(userID, projectID, nodeID, status string, progress int, t
 		project["connections"] = connections
 		return nil
 	})
+	if errors.Is(err, errSkipVideoArchive) {
+		return nil
+	}
 	return err
 }
 

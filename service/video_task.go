@@ -73,12 +73,27 @@ type VideoTaskPollUpdate struct {
 
 type VideoTaskPollFunc func(context.Context, model.VideoTask) (VideoTaskPollUpdate, error)
 
+// 只有提交阶段提前退出才会命中。已收到上游回执或已停止的任务由各自的流程接管。
+func FinishVideoSubmission(task model.VideoTask, staleBefore string) {
+	task.Status = "failed"
+	task.Error = "视频提交未完成，请检查请求日志和上游任务状态"
+	task.CompletedAt = videoTaskTime(time.Now())
+	task.UpdatedAt = task.CompletedAt
+	changed, err := repository.FailUnsubmittedVideoTask(task, staleBefore)
+	if err != nil {
+		log.Printf("finish video submission id=%s: %v", task.ID, err)
+		return
+	}
+	if changed {
+		if err := ArchiveVideoTask(task); err != nil {
+			log.Printf("archive interrupted video id=%s: %v", task.ID, err)
+		}
+	}
+}
+
 func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 	current := now()
 	status := NormalizeVideoTaskStatus(input.Status)
-	if status == "" {
-		status = "queued"
-	}
 	task := model.VideoTask{
 		ID:                           firstVideoTaskValue(input.ClientTaskID, input.UpstreamTaskID, input.UpstreamVideoID, "video-task-"+uuid.NewString()),
 		UserID:                       strings.TrimSpace(input.UserID),
@@ -146,7 +161,9 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 		if task.EmailNotificationStatus == "pending" || input.WorkflowRef == "" && !IsCompletedVideoTaskStatus(saved.Status) && !IsFailedVideoTaskStatus(saved.Status) {
 			WakeVideoTaskPoller()
 		}
-		_ = ArchiveVideoTask(saved)
+		if err := ArchiveVideoTask(saved); err != nil {
+			log.Printf("archive submitted video id=%s: %v", saved.ID, err)
+		}
 	}
 	return saved, err
 }
@@ -459,16 +476,15 @@ func UpdateVideoTaskFromPoll(task model.VideoTask, update VideoTaskPollUpdate) e
 	if task.Status == "failed" {
 		extra, _ := json.Marshal(map[string]string{"model": task.Model, "path": "/videos"})
 		err := repository.SaveFailedTranslatedVideoTask(task, model.CreditLog{ID: newID("credit"), UserID: task.UserID, Type: model.CreditLogTypeAIRefund, Amount: task.Credits, Remark: "模型调用失败返还 " + task.Model, Extra: string(extra), CreatedAt: current})
-		if err == nil {
-			_ = ArchiveVideoTask(task)
+		if err != nil {
+			return err
 		}
-		return err
+		return ArchiveVideoTask(task)
 	}
 	if err := repository.UpdateVideoTask(task); err != nil {
 		return err
 	}
-	_ = ArchiveVideoTask(task)
-	return nil
+	return ArchiveVideoTask(task)
 }
 
 func NormalizeVideoTaskStatus(status string) string {
@@ -479,7 +495,7 @@ func NormalizeVideoTaskStatus(status string) string {
 		return "failed"
 	case "running", "processing", "in_progress", "in-progress":
 		return "processing"
-	case "queued", "queue", "pending", "":
+	case "queued", "queue", "pending", "submitting", "":
 		return "queued"
 	default:
 		return strings.ToLower(strings.TrimSpace(status))

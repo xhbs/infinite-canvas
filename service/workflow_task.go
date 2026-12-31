@@ -56,9 +56,20 @@ func CreateWorkflowTask(ctx context.Context, user model.AuthUser, input Workflow
 			return WorkflowTaskResult{}, err
 		}
 	}
+	if input.CanvasVideo != nil && input.Source == "canvas" && input.ExpectedCapability == "video" {
+		_, err := MutateCanvasProject(user.ID, input.SourceID, "", func(project map[string]any) error {
+			return beginCanvasVideo(project, input.NodeID, input.ClientTaskID, taskID, "workflow", input.CanvasVideo)
+		})
+		if err != nil {
+			return WorkflowTaskResult{}, err
+		}
+	}
 	if err := createWorkflowTaskRecord(user, taskID, resolved, input, string(refJSON), billingName, credits); err != nil {
 		if prior, found, lookupErr := workflowTaskSnapshot(user.ID, taskID); lookupErr == nil && found && prior.ref == string(refJSON) {
 			return prior.result, nil
+		}
+		if input.CanvasVideo != nil && input.Source == "canvas" && input.ExpectedCapability == "video" {
+			_ = ArchiveVideoTask(model.VideoTask{ID: taskID, UserID: user.ID, ProjectID: input.SourceID, SourceID: input.NodeID, WorkflowRef: string(refJSON), Status: "failed", Error: "视频工作流提交失败"})
 		}
 		return WorkflowTaskResult{}, err
 	}
@@ -329,7 +340,10 @@ func markRunningHubTask(userID, taskID, upstreamID string) error {
 		}
 		task.Status, task.Progress, task.UpstreamTaskID, task.UpdatedAt = "running", 10, upstreamID, now()
 		if task.Source == "canvas" || task.Source == "video-workbench" {
-			return repository.UpdateVideoTask(task)
+			if err := repository.UpdateVideoTask(task); err != nil {
+				return err
+			}
+			return ArchiveVideoTask(task)
 		}
 		_, err = repository.SaveVideoTask(task)
 		return err
@@ -418,6 +432,17 @@ func finishWorkflowTask(taskID, status string, urls []string, failure string, ca
 	changed, _, rawRef, userID, err := repository.CompleteWorkflowTask(taskID, status, urls, failure, newRefundLog)
 	if err != nil || !changed {
 		return err
+	}
+	if strings.HasPrefix(taskID, "wf-video-") {
+		task, found, lookupErr := repository.GetUserVideoTask(userID, taskID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if found {
+			if err := ArchiveVideoTask(task); err != nil {
+				return err
+			}
+		}
 	}
 	var ref WorkflowRef
 	_ = json.Unmarshal([]byte(rawRef), &ref)

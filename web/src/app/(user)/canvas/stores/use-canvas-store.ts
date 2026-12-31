@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { nanoid } from "nanoid";
 import { deleteImagePreviews } from "@/services/image-storage";
-import { deleteCanvasProjects, getCanvasProject, listCanvasProjects, saveCanvasProject } from "@/services/api/canvas-tasks";
+import { deleteCanvasProjects, getCanvasProject, listCanvasProjects, saveCanvasProject, videoTaskFields } from "@/services/api/canvas-tasks";
 import { ApiError } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 import { deleteAgentSessions, saveAgentSessions } from "../agent/agent-session-storage";
@@ -84,8 +84,30 @@ function requireAccount() {
 function setStatus(id: string, status: CanvasSaveStatus) {
     useCanvasStore.setState((state) => ({ saveStatus: { ...state.saveStatus, [id]: status } }));
 }
-function publishProject(id: string, project: CanvasProject | null) {
-    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("canvas-project-sync", { detail: { id, project } }));
+
+// 保存冲突时仍以服务器任务为准，保留本地位置、提示词和待保存的画布版本。
+function mergeVideoResults(local: CanvasProject, remote: CanvasProject): CanvasProject {
+    const byId = new Map(remote.nodes.map((node) => [node.id, node.metadata]));
+    let changed = false;
+    const nodes = local.nodes.map((node) => {
+        if (node.type !== "video") return node;
+        const current = node.metadata;
+        const result = byId.get(node.id);
+        if (!result?.clientTaskId) return node;
+        if (!current?.clientTaskId && current?.storageKey && current.storageKey !== result.storageKey) return node;
+        if (videoTaskFields.every((key) => current?.[key] === result[key])) return node;
+        const fields = Object.fromEntries(videoTaskFields.map((key) => [key, result[key]]));
+        changed = true;
+        return { ...node, metadata: { ...current, ...fields } };
+    });
+    if (!changed) return local;
+    const merged = { ...local, nodes };
+    if (pendingSaves.get(local.id) === local) pendingSaves.set(local.id, merged);
+    return merged;
+}
+
+function publishProject(id: string, project: CanvasProject | null, taskOnly = false) {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("canvas-project-sync", { detail: { id, project, taskOnly } }));
 }
 function cancelSave(id: string) {
     clearTimeout(saveTimers.get(id));
@@ -203,7 +225,12 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
                 const changed: CanvasProject[] = [];
                 const projects = remote.map((project) => {
                     const local = byId.get(project.id);
-                    if (local && (busy(project.id) || versions.get(project.id) === project.updatedAt)) return local;
+                    if (local && busy(project.id)) {
+                        const merged = mergeVideoResults(local, project);
+                        if (merged !== local) changed.push(merged);
+                        return merged;
+                    }
+                    if (local && versions.get(project.id) === project.updatedAt) return local;
                     versions.set(project.id, project.updatedAt);
                     if (local) changed.push(project);
                     return project;
@@ -216,7 +243,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
                     else { versions.delete(project.id); removed.push(project.id); }
                 }
                 set({ projects, hydrated: true, loadError: "" });
-                changed.forEach((project) => publishProject(project.id, project));
+                changed.forEach((project) => publishProject(project.id, project, busy(project.id)));
                 removed.forEach((id) => publishProject(id, null));
             } catch (error) {
                 if (active(token, epoch)) set({ loadError: error instanceof Error ? error.message : "读取画布失败" });
@@ -238,7 +265,19 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
             if (!(error instanceof ApiError) || error.status !== 404) throw error;
         }
         if (!active(token, epoch)) throw new Error("登录状态已变化");
-        if (background && (busy(id) || get().openProject(id) !== baseline)) throw new Error("画布同步期间发生了改动");
+        if (background && get().openProject(id) !== baseline) throw new Error("画布同步期间发生了改动");
+        if (background && busy(id)) {
+            const status = get().saveStatus[id]?.state;
+            if (status !== "conflict" && status !== "error") throw new Error("画布正在保存");
+            if (baseline && project) {
+                const merged = mergeVideoResults(baseline, project);
+                if (merged !== baseline) {
+                    set({ projects: get().projects.map((item) => item.id === id ? merged : item) });
+                    publishProject(id, merged, true);
+                }
+            }
+            return;
+        }
         if (background && project && project.updatedAt === baseline?.updatedAt) return;
         if (savingProjects.has(id) || commitQueues.has(id) || deletingProjects.has(id)) throw new Error("画布正在保存，请稍后再同步");
         cancelSave(id);

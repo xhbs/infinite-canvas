@@ -8,6 +8,7 @@ import (
 
 	"github.com/tigerowo/infinite-canvas/model"
 	"github.com/tigerowo/infinite-canvas/repository"
+	"github.com/tigerowo/infinite-canvas/service"
 )
 
 const canvasTaskWorkerInterval = 2 * time.Second
@@ -37,6 +38,14 @@ func runCanvasTaskWorkers() {
 }
 
 func failStaleCanvasTasks(staleBefore string) {
+	videos, err := repository.StaleVideoSubmissions(staleBefore)
+	if err != nil {
+		log.Printf("list stale video submissions: %v", err)
+	} else {
+		for _, task := range videos {
+			service.FinishVideoSubmission(task, staleBefore)
+		}
+	}
 	images, err := repository.ListStaleCanvasImageTasks(100, staleBefore)
 	if err != nil {
 		log.Printf("list stale canvas image tasks failed: %v", err)
@@ -138,6 +147,8 @@ func keepCanvasTaskLease(kind, id string, done <-chan struct{}) {
 			switch kind {
 			case "image":
 				err = repository.TouchCanvasImageTask(id, stamp)
+			case "video":
+				err = repository.TouchVideoSubmission(id, stamp)
 			case "audio":
 				err = repository.TouchCanvasAudioTask(id, stamp)
 			}

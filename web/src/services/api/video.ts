@@ -31,7 +31,17 @@ type LocalVideoTranslationSnapshot = { match:MatchedTranslation; input:Translati
 export type CreatedVideoGenerationTask = { task: VideoResponse; pollId: string; startedAt: number; requestBody: unknown };
 export type VideoProgressHandler = (progress: number, task: VideoResponse) => void;
 export type VideoPreparationStage = "preparing" | "uploading" | "submitting";
-export type VideoTaskCreateOptions = { signal?: AbortSignal; onServerTask?: () => void; onRequest?: (body: string) => Promise<void>; onStage?: (stage: VideoPreparationStage) => void; clientTaskId?: string; source?: "video-workbench" | "canvas"; sourceId?: string; nodeId?: string; projectId?: string; draftTaskId?: string };
+export type CanvasVideoInput = {
+    previousTaskId?: string;
+    parentId?: string;
+    title?: string;
+    position?: { x: number; y: number };
+    width?: number;
+    height?: number;
+    options?: Record<string, unknown>;
+};
+
+export type VideoTaskCreateOptions = { canvasVideo?: CanvasVideoInput; signal?: AbortSignal; onServerTask?: () => void; onRequest?: (body: string) => Promise<void>; onStage?: (stage: VideoPreparationStage) => void; clientTaskId?: string; source?: "video-workbench" | "canvas"; sourceId?: string; nodeId?: string; projectId?: string; draftTaskId?: string };
 export const VIDEO_POLL_INTERVAL_MS = 5000;
 
 export class VideoRequestError extends Error {
@@ -101,6 +111,10 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         createOptions.onStage?.("submitting");
         createOptions.onServerTask?.();
         const startedAt = Date.now();
+        if (createOptions.canvasVideo) {
+            if (body instanceof FormData) body.set("_canvasVideo", JSON.stringify(createOptions.canvasVideo));
+            else Object.assign(body, { _canvasVideo: createOptions.canvasVideo });
+        }
         const response = await axios.post<ApiVideoResponse>("/api/v1/videos", body, { headers, signal: createOptions.signal });
         const task = unwrapVideoResponse(response.data);
         if (!task.id) throw new VideoRequestError("视频接口没有返回任务 ID", task);

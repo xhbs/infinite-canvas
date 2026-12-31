@@ -23,9 +23,8 @@ export function useCanvasEvents(projectId: string, enabled: boolean) {
           scheduleSync(500);
           return;
         }
-        if (status === "error" || status === "conflict") return;
         syncPending = false;
-        void state.reloadProject(projectId).catch(() => {
+        void state.reloadProject(projectId, true).catch(() => {
           syncPending = true;
           scheduleSync(1000);
         });

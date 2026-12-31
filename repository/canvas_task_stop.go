@@ -32,7 +32,7 @@ func StopCanvasTask(userID, id, source string, task any, current time.Time) (boo
 			}
 		}
 		update := tx.Model(task).
-			Where("user_id = ? AND id = ? AND source = ? AND status IN ?", userID, id, source, []string{"queued", "processing", "running", "in_progress", "cancelled"}).
+			Where("user_id = ? AND id = ? AND source = ? AND status IN ?", userID, id, source, []string{"submitting", "queued", "processing", "running", "in_progress", "cancelled"}).
 			Updates(map[string]any{"status": "cancelled", "updated_at": stamp, "completed_at": stamp})
 		if update.Error != nil {
 			return update.Error

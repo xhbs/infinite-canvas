@@ -83,12 +83,6 @@ func serveParameterTranslation(w http.ResponseWriter, r *http.Request, body []by
 }
 
 func serveParameterTranslationVideo(w http.ResponseWriter, r *http.Request, body []byte, channel model.ModelChannel, user model.AuthUser, credits float64, startedAt time.Time) bool {
-	if id := readClientVideoTaskID(r); id != "" {
-		if task, found, err := service.GetUserVideoTask(user.ID, id); err == nil && found {
-			OK(w, service.VideoTaskResponse(task))
-			return true
-		}
-	}
 	input, err := service.ReadParameterTranslationInput(body)
 	if input == nil && err == nil {
 		return false
