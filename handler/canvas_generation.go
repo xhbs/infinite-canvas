@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"strings"
 
 	"github.com/tigerowo/infinite-canvas/service"
 )
@@ -82,17 +83,26 @@ func dispatchCanvasGeneration(ctx context.Context, input service.CanvasGeneratio
 	recorder := httptest.NewRecorder()
 	handle(recorder, req)
 	var reply struct {
+		Msg  string
 		Code int
 		Data struct{ ID string }
 	}
 	if recorder.Code >= 400 || json.Unmarshal(recorder.Body.Bytes(), &reply) != nil || reply.Code != 0 || reply.Data.ID == "" {
+		if strings.Contains(reply.Msg, "参考素材") || strings.Contains(reply.Msg, "又拍云") {
+			return generationReferenceError(reply.Msg)
+		}
 		return errors.New("生成任务提交失败")
 	}
 	return nil
 }
 
+type generationReferenceError string
+
+func (e generationReferenceError) Error() string       { return string(e) }
+func (e generationReferenceError) SafeMessage() string { return string(e) }
+
 func generationRequestBody(input service.CanvasGeneration, endpoint string, fields map[string]any) ([]byte, string, error) {
-	if len(input.Images) == 0 {
+	if len(input.Images)+len(input.ReferenceImages)+len(input.ReferenceVideos)+len(input.ReferenceAudios) == 0 {
 		if input.ExpectedCapability != "video" {
 			fields = map[string]any{"endpoint": endpoint, "source": "canvas", "sourceId": input.SourceID, "nodeId": input.NodeID, "clientTaskId": input.ClientTaskID, "prompt": input.Prompt, "channelId": input.ChannelID, "requestBody": fields}
 		}
@@ -113,6 +123,13 @@ func generationRequestBody(input service.CanvasGeneration, endpoint string, fiel
 	for key, value := range fields {
 		if err := writer.WriteField(key, fmt.Sprint(value)); err != nil {
 			return nil, "", err
+		}
+	}
+	for field, items := range map[string][]string{"input_reference[]": input.ReferenceImages, "video_reference[]": input.ReferenceVideos, "audio_reference[]": input.ReferenceAudios} {
+		for _, value := range items {
+			if err := writer.WriteField(field, value); err != nil {
+				return nil, "", err
+			}
 		}
 	}
 	for i, image := range input.Images {

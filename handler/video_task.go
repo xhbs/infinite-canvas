@@ -84,7 +84,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer cleanup()
-		requestContext, cancel := context.WithCancel(r.Context())
+		requestContext, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 		stopCancel := context.AfterFunc(taskContext, cancel)
 		defer stopCancel()
 		defer cancel()
@@ -106,6 +106,16 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		credits *= float64(readAIRequestCount(body, contentType, true))
 	}
+	body, contentType, refs, err := service.PrepareTaskReferences(service.WithUser(taskContext, user), "video", readClientVideoTaskID(r), modelName, body, contentType)
+	if err != nil {
+		Fail(w, err.Error())
+		return
+	}
+	defer refs.Finish()
+	if refs.TaskID != "" {
+		r.Header.Set("X-Client-Video-Task-ID", refs.TaskID)
+	}
+	r.Header.Set("Content-Type", contentType)
 	if serveParameterTranslationVideo(w, r, body, channel, user, credits, startedAt) {
 		return
 	}

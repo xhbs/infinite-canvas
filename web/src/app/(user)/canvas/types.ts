@@ -196,7 +196,6 @@ export type CanvasNodeMetadata = {
     videoTaskVideoId?: string;
     videoPreparationStage?: import("@/services/api/video").VideoPreparationStage;
     videoTaskStatus?: string;
-    videoTaskUpyunReferenceKeys?: string[];
     upstreamVideoUrl?: string;
     videoPollingError?: boolean;
     videoTaskTerminal?: boolean;

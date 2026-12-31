@@ -20,7 +20,7 @@ import { miniMaxTtsVoiceOptions } from "@/lib/minimax-tts-voices";
 import { isMimoPresetTtsModel, isMimoTtsModel, isMimoVoiceCloneModel, isMimoVoiceDesignModel, mimoTtsFormatOptions, mimoTtsVoiceOptions } from "@/lib/mimo-tts";
 import { channelProtocolForConfig, useConfigStore, useEffectiveConfig, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { defaultUpyunReferenceStorage, loadUpyunReferenceStorage, saveUpyunReferenceStorage, type UpyunReferenceStorage } from "@/services/upyun-reference-storage";
+import { AccountDelivery } from "@/components/layout/account-delivery";
 
 type ModelGroup = {
     capability: ModelCapability;
@@ -51,7 +51,6 @@ export function AppConfigModal() {
     const [measuringStorageType, setMeasuringStorageType] = useState<"s3" | "webdav" | null>(null);
     const [storageUsageText, setStorageUsageText] = useState("");
     const [webDAVStorageUsageText, setWebDAVStorageUsageText] = useState("");
-    const [upyunReferenceStorage, setUpyunReferenceStorage] = useState<UpyunReferenceStorage>(() => defaultUpyunReferenceStorage());
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isConfigOpen = useConfigStore((state) => state.isConfigOpen);
@@ -140,7 +139,6 @@ export function AppConfigModal() {
             saveUserStorageProvider(userStorage);
             saveUserWebDAVStorageProvider(userWebDAVStorage);
         }
-        saveUpyunReferenceStorage(upyunReferenceStorage);
         setSavingConfig(true);
 		try {
             await syncUserModelConfig(token, config);
@@ -223,6 +221,7 @@ export function AppConfigModal() {
             <div className="pt-1">
                 {isConfigOpen && user ? <AccountChannels key={user.id} token={token} /> : <p>登录后可管理个人渠道</p>}
                 {isConfigOpen && user && <CanvasAPIKeys key={user.id} token={token} />}
+                {isConfigOpen && user && <AccountDelivery key={user.id} token={token} />}
                 {user && !preferencesReady ? <p>{preferencesStatus === "failed" ? "读取账号偏好失败，请重新打开配置" : "正在读取账号偏好…"}</p> : <Form layout="vertical" requiredMark={false}>
                     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                         {modelGroups.map((group) => (
@@ -366,29 +365,6 @@ export function AppConfigModal() {
                             </section>
                         </>
                     ) : null}
-                    <section className="mb-5 mt-4 rounded-xl border border-[var(--glass-border)] bg-[var(--glass-surface-subtle)] p-3.5 shadow-[inset_0_1px_0_var(--glass-highlight)]">
-                        <div className="flex items-center justify-between gap-3">
-                            <div>
-                                <div className="text-sm font-medium">又拍云参考图直传</div>
-                                <div className="mt-1 text-xs text-[var(--muted-foreground)]">
-                                    Chengmeng 等模型需要公网图片地址，提交任务前会通过服务器将参考图上传到又拍云。
-                                </div>
-                            </div>
-                            <Switch checked={upyunReferenceStorage.enabled} onChange={(enabled) => setUpyunReferenceStorage((value) => ({ ...value, enabled }))} />
-                        </div>
-                        {upyunReferenceStorage.enabled ? (
-                            <div className="mt-3 grid gap-3 md:grid-cols-2">
-                                <Input value={upyunReferenceStorage.operator} placeholder="又拍云操作员" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, operator: event.target.value }))} />
-                                <Input.Password value={upyunReferenceStorage.password} placeholder="又拍云操作员密码" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, password: event.target.value }))} />
-                                <div className="hidden md:block" />
-                                <Input value={upyunReferenceStorage.bucket} placeholder="服务名 / Bucket" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, bucket: event.target.value }))} />
-                                <Input value={upyunReferenceStorage.publicBaseUrl} placeholder="公开 HTTPS 域名，例如 https://img.example.com" onChange={(event) => setUpyunReferenceStorage((value) => ({ ...value, publicBaseUrl: event.target.value }))} />
-                                <div className="text-xs text-[var(--muted-foreground)] md:col-span-2">
-                                    配置仅保存在当前浏览器；操作员密码随上传请求发送给本机画布服务，不会存入画布服务器数据库。请使用仅有目标服务上传权限的又拍云操作员。
-                                </div>
-                            </div>
-                        ) : null}
-                    </section>
                     {(!isMimoTtsModel(config.audioModel) || isMimoPresetTtsModel(config.audioModel) || isMimoVoiceCloneModel(config.audioModel)) && !glmTts && !grokTts && !miniMaxTts ? (
                         <Form.Item label="默认音频指令" className="mb-4">
                             <Input.TextArea rows={2} value={config.audioInstructions} placeholder="例如：自然、温暖、适合旁白。" onChange={(event) => updateConfig("audioInstructions", event.target.value)} />

@@ -89,6 +89,7 @@ func DB() (*gorm.DB, error) {
 			&model.Setting{},
 			&model.CreativeWorkflow{},
 			&model.UserConfig{},
+			&model.UpyunReference{},
 			&model.AICallLog{},
 			&model.StorageObject{},
 			&model.FileUploadTicket{},

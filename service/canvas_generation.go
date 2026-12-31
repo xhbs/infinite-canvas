@@ -163,7 +163,29 @@ func prepareCanvasGeneration(ctx context.Context, userID string, project, args m
 	}
 	upstream, _ := connectedCanvasNodes(nodes, edges, input.NodeID)
 	for _, source := range upstream {
-		if kind == "audio" || !oneOf(str(source["type"]), "image", "panorama") {
+		sourceType := str(source["type"])
+		if kind == "video" && oneOf(sourceType, "image", "panorama", "video", "audio") && input.Ref.WorkflowID == "" {
+			data := canvasNodeMetadata(source)
+			key := str(data["storageKey"])
+			id := privateReferenceID(key)
+			if id == "" {
+				id = privateReferenceID(str(data["content"]))
+			}
+			if id == "" {
+				return input, safeMessageError{message: "请先将上游参考素材保存到当前账号"}
+			}
+			path := "/api/files/" + id + "/content"
+			switch sourceType {
+			case "video":
+				input.ReferenceVideos = append(input.ReferenceVideos, path)
+			case "audio":
+				input.ReferenceAudios = append(input.ReferenceAudios, path)
+			default:
+				input.ReferenceImages = append(input.ReferenceImages, path)
+			}
+			continue
+		}
+		if kind == "audio" || !oneOf(sourceType, "image", "panorama") {
 			continue
 		}
 		data := canvasNodeMetadata(source)
@@ -177,7 +199,7 @@ func prepareCanvasGeneration(ctx context.Context, userID string, project, args m
 			input.Images = append(input.Images, CanvasReferenceImage{Data: image, MimeType: mimeType})
 		}
 	}
-	if meta["generationType"] == "edit" && len(input.Images)+len(input.ReferenceImages) == 0 {
+	if kind == "image" && meta["generationType"] == "edit" && len(input.Images)+len(input.ReferenceImages) == 0 {
 		return input, safeMessageError{message: "图片编辑需要上游图片"}
 	}
 	return input, nil

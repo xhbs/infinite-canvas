@@ -279,6 +279,14 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 	_ = service.ArchiveCanvasImageTask(task)
 
 	ctx = service.WithAICallLog(ctx, service.AICallLogInput{NodeID: task.NodeID, TaskID: task.ID})
+	body, contentType, refs, err := service.PrepareTaskReferences(service.WithUser(ctx, user), "image", task.ID, task.Model, body, contentType)
+	if err != nil {
+		if ctx.Err() == nil {
+			saveFailedCanvasImageTask(task, err.Error(), err.Error())
+		}
+		return
+	}
+	defer refs.Finish()
 	payload, status, responseContentType, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, task.ProjectID, task.NodeID, func(progress int) {
 		if progress > task.Progress {
 			task.Progress = min(progress, 99)

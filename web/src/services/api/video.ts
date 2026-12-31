@@ -18,12 +18,12 @@ import { imageToDataUrl, resolveImageUrl } from "@/services/image-storage";
 import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady } from "@/services/canvas-image-annotation-guard";
 import { channelIdForActiveModel, channelProtocolForConfig, type AiConfig, type VideoElementReference } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { deleteUpyunReferenceFile, isUpyunReferenceStorageReady, loadUpyunReferenceStorage, uploadUpyunReferenceFile } from "@/services/upyun-reference-storage";
+import { taskReferenceAddress } from "./task-reference";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { serverCanvasHeaders } from "@/services/api/canvas-context";
 
-export type VideoResponse = { parameter_translation?: boolean; translationSnapshot?: LocalVideoTranslationSnapshot; upyunReferenceKeys?: string[]; id: string; task_id?: string; draft?: boolean; draft_task_id?: string; video_id?: string; source_id?: string; sourceId?: string; channelId?: string; userChannelId?: string; channelName?: string; workflowRef?: string; channel_id?: string; user_channel_id?: string; channel_name?: string; status?: string; video_url?: string; url?: string; upstreamVideoUrl?: string; storageKey?: string; progress?: number; error?: { message?: string }; size?: string; seconds?: string; model?: string; created_at?: string | number; createdAt?: string | number; started_at?: string | number; startedAt?: string | number; request_body?: string };
+export type VideoResponse = { parameter_translation?: boolean; translationSnapshot?: LocalVideoTranslationSnapshot; id: string; task_id?: string; draft?: boolean; draft_task_id?: string; video_id?: string; source_id?: string; sourceId?: string; channelId?: string; userChannelId?: string; channelName?: string; workflowRef?: string; channel_id?: string; user_channel_id?: string; channel_name?: string; status?: string; video_url?: string; url?: string; upstreamVideoUrl?: string; storageKey?: string; progress?: number; error?: { message?: string }; size?: string; seconds?: string; model?: string; created_at?: string | number; createdAt?: string | number; started_at?: string | number; startedAt?: string | number; request_body?: string };
 type ApiVideoEnvelope = { code: number; data?: VideoResponse | VideoResponse[] | null; msg?: string; message?: string };
 type ApiVideoResponse = VideoResponse | ApiVideoEnvelope;
 export type VideoGenerationResult = { id: string; url: string; durationMs: number; width: number; height: number; bytes: number; mimeType: string; task: VideoResponse };
@@ -31,7 +31,7 @@ type LocalVideoTranslationSnapshot = { match:MatchedTranslation; input:Translati
 export type CreatedVideoGenerationTask = { task: VideoResponse; pollId: string; startedAt: number; requestBody: unknown };
 export type VideoProgressHandler = (progress: number, task: VideoResponse) => void;
 export type VideoPreparationStage = "preparing" | "uploading" | "submitting";
-export type VideoTaskCreateOptions = { signal?: AbortSignal; onServerTask?: () => void; onRequest?: (body: string) => Promise<void>; onStage?: (stage: VideoPreparationStage) => void; clientTaskId?: string; source?: "video-workbench" | "canvas"; sourceId?: string; nodeId?: string; projectId?: string; upyunReferenceKeys?: string[]; draftTaskId?: string };
+export type VideoTaskCreateOptions = { signal?: AbortSignal; onServerTask?: () => void; onRequest?: (body: string) => Promise<void>; onStage?: (stage: VideoPreparationStage) => void; clientTaskId?: string; source?: "video-workbench" | "canvas"; sourceId?: string; nodeId?: string; projectId?: string; draftTaskId?: string };
 export const VIDEO_POLL_INTERVAL_MS = 5000;
 
 export class VideoRequestError extends Error {
@@ -74,7 +74,6 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         ...(createOptions.sourceId ? { "X-Video-Task-Source-ID": createOptions.sourceId } : {}),
     };
     const systemPrompt = (config.systemPrompts.video || config.systemPrompt).trim();
-    createOptions.upyunReferenceKeys ||= [];
     const draft = !createOptions.draftTaskId && config.videoMode === "draft" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5") || modelKey(model).includes("sd2-5"));
     if (config.videoMode === "draft" && !draft) config = { ...config, videoMode: "std" };
     const draftBody = createOptions.draftTaskId
@@ -86,7 +85,6 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     if (createOptions.draftTaskId) input.videoReferences = [];
     const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
     try {
-        input.videoReferences = await prepareVideoReferences(input.videoReferences, createOptions);
         const body = translation
             ? await translatedVideoBody(config, fullPrompt, input, createOptions)
             : draftBody || await createVideoRequestBody(config, model, fullPrompt, input, createOptions);
@@ -110,13 +108,10 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
             task.draft = true;
             task.draft_task_id ||= task.task_id || task.id;
         }
-        task.upyunReferenceKeys = createOptions.upyunReferenceKeys;
-        if (isCompletedVideoStatus(task.status) || isFailedVideoStatus(task.status)) task.upyunReferenceKeys = await cleanupUpyunReferences(task.upyunReferenceKeys);
         refreshRemoteUser(config);
         if (typeof task.progress === "number") onProgress?.(task.progress, task);
         return { task, pollId: task.id, startedAt, requestBody: body };
     } catch (error) {
-        await cleanupUpyunReferences(createOptions.upyunReferenceKeys);
         if (createOptions.signal?.aborted) throw error;
         const { message, detail } = readAxiosError(error, "视频生成失败");
         throw new VideoRequestError(message, detail);
@@ -126,21 +121,9 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 async function translatedVideoBody(config: AiConfig, prompt: string, references: Required<VideoReferenceInput>, options: VideoTaskCreateOptions) {
     const imageURL = async (image: ReferenceImage) => {
         assertCanvasImageAnnotationReady(image);
-        const publicUrl = image.annotationStatus ? "" : publicHttpUrl(image.url) || publicHttpUrl(image.dataUrl);
-        if (publicUrl && new URL(publicUrl).protocol === "https:") return publicUrl;
-        const upyun = loadUpyunReferenceStorage();
-        if (!isUpyunReferenceStorageReady(upyun)) return publicUrl || imageToDataUrl(image);
-        options.signal?.throwIfAborted();
-        options.onStage?.("uploading");
-        const source = await resolveImageUrl(image.storageKey, image.dataUrl || image.url || "");
-        if (!source) throw new VideoRequestError("参考图片不可用，无法上传至又拍云");
-        const response = await fetch(source, { signal: options.signal });
-        if (!response.ok) throw new VideoRequestError(`读取参考图片失败：HTTP ${response.status}`);
-        const uploaded = await uploadUpyunReferenceFile(await response.blob(), image.name || "reference.png", options.signal);
-        options.upyunReferenceKeys?.push(uploaded.objectKey);
-        return uploaded.url;
+        return image.annotationStatus ? imageToDataUrl(image) : taskReferenceAddress(image.storageKey, image.url, image.dataUrl) || imageToDataUrl(image);
     };
-    const mediaURL = async (media: ReferenceAudio) => translationMediaAddress(await resolveMediaUrl(media.storageKey, media.url));
+    const mediaURL = async (media: ReferenceAudio) => taskReferenceAddress(media.storageKey, media.url) || translationMediaAddress(await resolveMediaUrl(media.storageKey, media.url));
     const input: TranslationInput = {
         kind: "video",
         variables: {
@@ -220,9 +203,7 @@ function waitForVideoTaskPoll(delayMs: number, signal?: AbortSignal) {
 export async function pollVideoGenerationTaskStatus(config: AiConfig, task: VideoResponse, signal?: AbortSignal, refreshUpstream = false) {
     const polled = await getVideoGenerationTaskStatus(config, task, signal, refreshUpstream);
     const result = polled.upstreamVideoUrl || !task.upstreamVideoUrl ? polled : { ...polled, upstreamVideoUrl: task.upstreamVideoUrl };
-    const upyunReferenceKeys = isCompletedVideoStatus(result.status) || isFailedVideoStatus(result.status)
-        ? await cleanupUpyunReferences(task.upyunReferenceKeys || []) : task.upyunReferenceKeys;
-    return { ...result, upyunReferenceKeys };
+    return result;
 }
 
 export async function getVideoGenerationTaskStatus(config: AiConfig, task: VideoResponse, signal?: AbortSignal, _refreshUpstream = false) {
@@ -233,15 +214,6 @@ export async function getVideoGenerationTaskStatus(config: AiConfig, task: Video
         signal,
     });
     return unwrapVideoResponse(response.data);
-}
-
-export async function cleanupUpyunReferences(objectKeys: string[]) {
-    const remaining: string[] = [];
-    for (const objectKey of objectKeys) {
-        try { await deleteUpyunReferenceFile(objectKey); }
-        catch { remaining.push(objectKey); }
-    }
-    return remaining;
 }
 
 export async function listVideoGenerationTasks(config: AiConfig) {
@@ -298,12 +270,12 @@ async function createAgnesVideoV25RequestBody(config: AiConfig, model: string, p
         size: "720P",
         aspect_ratio: ratio === "adaptive" ? "16:9" : ratio,
     };
-    if (input.firstFrame) body.first_frame = await agnesVideoV25ReferenceUrl(input.firstFrame);
-    if (input.lastFrame) body.last_frame = await agnesVideoV25ReferenceUrl(input.lastFrame);
-    if (input.references.length) body.images = await Promise.all(input.references.map(agnesVideoV25ReferenceUrl));
-    if (input.audioReferences.length) body.audios = await Promise.all(input.audioReferences.map(agnesVideoV25ReferenceUrl));
+    if (input.firstFrame) body.first_frame = await mediaReferenceAddress(input.firstFrame);
+    if (input.lastFrame) body.last_frame = await mediaReferenceAddress(input.lastFrame);
+    if (input.references.length) body.images = await Promise.all(input.references.map(mediaReferenceAddress));
+    if (input.audioReferences.length) body.audios = await Promise.all(input.audioReferences.map(mediaReferenceAddress));
     if (input.videoReferences.length) {
-        const urls = await Promise.all(input.videoReferences.map(agnesVideoV25ReferenceUrl));
+        const urls = await Promise.all(input.videoReferences.map(mediaReferenceAddress));
         body.videos = urls.map((url) => ({ url }));
     }
     return body;
@@ -313,13 +285,12 @@ async function createVideoRequestBody(config: AiConfig, model: string, prompt: s
     if (videoChannelProtocol(config, model) === "autodl") {
         const capabilities = getAutoDLCapabilities(await fetchAutoDLWorkflow(channelIdForActiveModel({ ...config, model, videoModel: model }), model));
         if (!capabilities) throw new VideoRequestError("当前 AutoDL 工作流尚未适配");
-        const { autoDLReferenceURL } = await import("./direct-ai");
         const [images, videos, audios, firstFrame, lastFrame] = await Promise.all([
-            Promise.all((capabilities.imageMax ? input.references : []).map((reference) => autoDLReferenceURL(reference))),
-            Promise.all((capabilities.videoMax ? input.videoReferences : []).map((reference) => autoDLReferenceURL(reference))),
-            Promise.all((capabilities.audioMax ? input.audioReferences : []).map((reference) => autoDLReferenceURL(reference))),
-            capabilities.firstFrame && input.firstFrame ? autoDLReferenceURL(input.firstFrame) : Promise.resolve(""),
-            capabilities.lastFrame && input.lastFrame ? autoDLReferenceURL(input.lastFrame) : Promise.resolve(""),
+            Promise.all((capabilities.imageMax ? input.references : []).map((reference) => mediaReferenceAddress(reference))),
+            Promise.all((capabilities.videoMax ? input.videoReferences : []).map((reference) => mediaReferenceAddress(reference))),
+            Promise.all((capabilities.audioMax ? input.audioReferences : []).map((reference) => mediaReferenceAddress(reference))),
+            capabilities.firstFrame && input.firstFrame ? mediaReferenceAddress(input.firstFrame) : Promise.resolve(""),
+            capabilities.lastFrame && input.lastFrame ? mediaReferenceAddress(input.lastFrame) : Promise.resolve(""),
         ]);
         return {
             model, prompt, seconds: config.videoSeconds, size: config.size, resolution_name: config.vquality,
@@ -425,8 +396,8 @@ async function createArkSeedanceVideoRequestBody(config: AiConfig, model: string
         input.firstFrame ? imageToAgnesReference(input.firstFrame) : "",
         input.lastFrame ? imageToAgnesReference(input.lastFrame) : "",
     ]);
-    const videos = input.videoReferences.map((item) => item.url).filter(Boolean);
-    const audios = input.audioReferences.map((item) => item.url).filter(Boolean);
+    const videos = await Promise.all(input.videoReferences.map(mediaReferenceAddress));
+    const audios = await Promise.all(input.audioReferences.map(mediaReferenceAddress));
     return {
         model,
         prompt,
@@ -616,18 +587,14 @@ async function normalizeKIEKlingElementList(value: AiConfig["videoElementList"] 
 }
 
 async function elementReferenceToInputUrl(reference: VideoElementReference) {
-    if (reference.kind === "image") {
-        if (reference.annotationStatus) return imageToDataUrl({ id: reference.id, dataUrl: reference.dataUrl, url: reference.url, storageKey: reference.storageKey, annotationStatus: reference.annotationStatus });
-        const resolvedUrl = await resolveImageUrl(reference.storageKey, "");
-        for (const url of [reference.url, resolvedUrl]) {
-            const publicUrl = publicHttpUrl(url);
-            if (publicUrl) return publicUrl;
-        }
-        if (reference.dataUrl) return reference.dataUrl;
-        return imageToDataUrl({ dataUrl: reference.dataUrl || reference.url || resolvedUrl, storageKey: reference.storageKey });
+    if (!reference.annotationStatus) {
+        const address = taskReferenceAddress(reference.storageKey, reference.url, reference.dataUrl);
+        if (address) return address;
     }
-    const resolvedUrl = await resolveMediaUrl(reference.storageKey, reference.url || "");
-    return publicHttpUrl(resolvedUrl) || publicHttpUrl(reference.url) || resolvedUrl || reference.url || "";
+    if (reference.kind === "image") {
+        return imageToDataUrl({ id: reference.id, dataUrl: reference.dataUrl || reference.url, url: reference.url, storageKey: reference.storageKey, annotationStatus: reference.annotationStatus });
+    }
+    return translationMediaAddress(await resolveMediaUrl(reference.storageKey, reference.url || ""));
 }
 
 function normalizeKlingV26AspectRatio(value: string) {
@@ -642,56 +609,15 @@ function normalizeVideoReferenceInput(input: ReferenceImage[] | VideoReferenceIn
     return { references: input.references || [], videoReferences: input.videoReferences || [], audioReferences: input.audioReferences || [], firstFrame: input.firstFrame || null, lastFrame: input.lastFrame || null };
 }
 
-async function prepareVideoReferences(references: ReferenceVideo[], options: VideoTaskCreateOptions) {
-    const upyun = loadUpyunReferenceStorage();
-    if (!isUpyunReferenceStorageReady(upyun)) return references;
-    const prepared: ReferenceVideo[] = [];
-    for (const reference of references) {
-        options.signal?.throwIfAborted();
-        const resolvedUrl = await resolveMediaUrl(reference.storageKey, reference.url);
-        const publicUrl = [resolvedUrl, reference.url].map(publicHttpUrl).find((url) => url.startsWith("https://"));
-        if (publicUrl) {
-            prepared.push({ ...reference, url: publicUrl, storageKey: undefined });
-            continue;
-        }
-        if (!resolvedUrl) throw new VideoRequestError("参考视频不可用，无法上传至又拍云");
-        options.onStage?.("uploading");
-        const response = await fetch(resolvedUrl, { signal: options.signal });
-        if (!response.ok) throw new VideoRequestError(`读取参考视频失败：HTTP ${response.status}`);
-        const blob = await response.blob();
-        const uploaded = await uploadUpyunReferenceFile(new Blob([blob], { type: reference.type || blob.type || "video/mp4" }), reference.name || "reference.mp4", options.signal);
-        options.upyunReferenceKeys?.push(uploaded.objectKey);
-        prepared.push({ ...reference, url: uploaded.url, storageKey: undefined });
-    }
-    return prepared;
-}
-
 async function imageReferenceToFile(image: ReferenceImage) {
     return dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) });
 }
 
 async function imageReferenceToFormValue(image: ReferenceImage, options: VideoTaskCreateOptions) {
-    const resolvedUrl = await resolveImageUrl(image.storageKey, "");
-    const imageUrls = image.annotationStatus ? [] : [image.url, resolvedUrl, image.dataUrl];
-    for (const url of imageUrls) {
-        const publicUrl = publicHttpUrl(url);
-        if (publicUrl && new URL(publicUrl).protocol === "https:") return publicUrl;
-    }
-    const upyun = loadUpyunReferenceStorage();
-    if (isUpyunReferenceStorageReady(upyun)) {
-        options.signal?.throwIfAborted();
-        options.onStage?.("uploading");
-        const source = await resolveImageUrl(image.storageKey, image.dataUrl || image.url || "");
-        if (!source) throw new VideoRequestError("参考图片不可用，无法上传至又拍云");
-        const response = await fetch(source, { signal: options.signal });
-        if (!response.ok) throw new VideoRequestError(`读取参考图片失败：HTTP ${response.status}`);
-        const uploaded = await uploadUpyunReferenceFile(await response.blob(), image.name || "reference.png", options.signal);
-        options.upyunReferenceKeys?.push(uploaded.objectKey);
-        return uploaded.url;
-    }
-    for (const url of imageUrls) {
-        const publicUrl = publicHttpUrl(url);
-        if (publicUrl) return publicUrl;
+    options.signal?.throwIfAborted();
+    if (!image.annotationStatus) {
+        const address = taskReferenceAddress(image.storageKey, image.url, image.dataUrl);
+        if (address) return address;
     }
     return imageReferenceToFile(image);
 }
@@ -705,42 +631,19 @@ async function mediaReferenceToFile(media: ReferenceVideo | ReferenceAudio) {
 }
 
 async function mediaReferenceToFormValue(media: ReferenceVideo | ReferenceAudio) {
-    const resolvedUrl = await resolveMediaUrl(media.storageKey, media.url);
-    const publicUrl = publicHttpUrl(resolvedUrl) || publicHttpUrl(media.url);
-    if (publicUrl) return publicUrl;
+    const address = taskReferenceAddress(media.storageKey, media.url);
+    if (address) return address;
     return mediaReferenceToFile(media);
 }
 
 async function imageToAgnesReference(image: ReferenceImage) {
     if (image.annotationStatus) return imageToDataUrl(image);
-    const resolvedUrl = await resolveImageUrl(image.storageKey, "");
-    for (const url of [image.dataUrl, image.url, resolvedUrl]) {
-        const publicUrl = publicHttpUrl(url);
-        if (publicUrl) return publicUrl;
-    }
-    return imageToDataUrl(image);
+    return taskReferenceAddress(image.storageKey, image.url, image.dataUrl) || imageToDataUrl(image);
 }
 
-async function agnesVideoV25ReferenceUrl(reference: ReferenceImage | ReferenceVideo | ReferenceAudio) {
-    if ("dataUrl" in reference && reference.annotationStatus) return imageToDataUrl(reference);
-    const resolvedUrl = "dataUrl" in reference
-        ? await resolveImageUrl(reference.storageKey, reference.url || "")
-        : await resolveMediaUrl(reference.storageKey, reference.url);
-    const url = publicHttpUrl(reference.url) || ("dataUrl" in reference ? publicHttpUrl(reference.dataUrl) : "") || publicHttpUrl(resolvedUrl);
-    if (!url) throw new VideoRequestError("Agnes Video 2.5 的参考素材必须具有公网访问地址");
-    return url;
-}
-
-function publicHttpUrl(value?: string) {
-    if (!value || value.startsWith("blob:") || value.startsWith("data:")) return "";
-    try {
-        const url = new URL(value, typeof window === "undefined" ? undefined : window.location.origin);
-        if (!["http:", "https:"].includes(url.protocol)) return "";
-        if (["localhost", "127.0.0.1", "::1"].includes(url.hostname)) return "";
-        return url.href;
-    } catch {
-        return "";
-    }
+async function mediaReferenceAddress(reference: ReferenceImage | ReferenceVideo | ReferenceAudio) {
+    if ("dataUrl" in reference) return imageToAgnesReference(reference);
+    return miniMaxReferenceValue(mediaReferenceToFormValue(reference));
 }
 
 function agnesFrameRate(secondsValue: string) {

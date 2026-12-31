@@ -7,6 +7,7 @@ import (
 	"github.com/tigerowo/infinite-canvas/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 func userConfigTimestamp() string {
@@ -20,7 +21,7 @@ func GetUserConfig(userID string) (model.UserConfig, bool, error) {
 	}
 
 	var config model.UserConfig
-	err = db.First(&config, "user_id = ?", userID).Error
+	err = db.Omit("delivery_config").First(&config, "user_id = ?", userID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return model.UserConfig{}, false, nil
 	}
@@ -51,9 +52,31 @@ func SaveUserConfig(config model.UserConfig, columns ...string) (model.UserConfi
 
 // 在同一事务内合并渠道和偏好，防止另一台设备用过期的整份配置覆盖刚保存的渠道。
 func UpdateModelConfig(userID string, update func(string) (string, error)) error {
+	return updateConfigColumn(userID, "model_config", update)
+}
+
+func GetDeliveryConfig(userID string) (string, error) {
+	db, err := DB()
+	if err != nil {
+		return "", err
+	}
+	var row model.UserConfig
+	err = db.Select("delivery_config").Where("user_id = ?", userID).Find(&row).Error
+	return row.DeliveryConfig, err
+}
+
+func UpdateDeliveryConfig(userID string, update func(string) (string, error)) error {
+	return updateConfigColumn(userID, "delivery_config", update)
+}
+
+func updateConfigColumn(userID, column string, update func(string) (string, error)) error {
 	db, err := DB()
 	if err != nil {
 		return err
+	}
+	if column == "delivery_config" {
+		// 发件授权码和操作员密码不能出现在慢查询和错误日志中。
+		db = db.Session(&gorm.Session{Logger: logger.Discard})
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		stamp := userConfigTimestamp()
@@ -61,13 +84,17 @@ func UpdateModelConfig(userID string, update func(string) (string, error)) error
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 			return err
 		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("model_config").Where("user_id = ?", userID).First(&row).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select(column).Where("user_id = ?", userID).First(&row).Error; err != nil {
 			return err
 		}
-		encoded, err := update(row.ModelConfig)
+		current := row.ModelConfig
+		if column == "delivery_config" {
+			current = row.DeliveryConfig
+		}
+		encoded, err := update(current)
 		if err != nil {
 			return err
 		}
-		return tx.Model(&model.UserConfig{}).Where("user_id = ?", userID).Updates(map[string]any{"model_config": encoded, "updated_at": userConfigTimestamp()}).Error
+		return tx.Model(&model.UserConfig{}).Where("user_id = ?", userID).Updates(map[string]any{column: encoded, "updated_at": userConfigTimestamp()}).Error
 	})
 }

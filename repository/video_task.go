@@ -145,7 +145,7 @@ func DeleteFinishedVideoTasksBefore(before string) error {
 	return db.
 		Where("completed_at <> ? AND completed_at < ?", "", before).
 		Where("status IN ?", []string{"completed", "failed", "cancelled", "canceled"}).
-		Where("(email_notification_status <> ? OR email_notification_status IS NULL OR email_notification_status = ?)", "pending", "sent").
+		Where("(status IN ? OR email_notification_status IS NULL OR email_notification_status NOT IN ?)", []string{"cancelled", "canceled"}, []string{"pending", "sending"}).
 		Delete(&model.VideoTask{}).Error
 }
 
@@ -181,6 +181,6 @@ func UpdateVideoTaskEmailNotification(id, status, attemptedAt string) error {
 	if err != nil {
 		return err
 	}
-	return db.Model(&model.VideoTask{}).Where("id = ? AND email_notification_status = ?", id, "sending").
+	return db.Model(&model.VideoTask{}).Where("id = ? AND email_notification_status = ? AND email_notification_attempted_at = ?", id, "sending", attemptedAt).
 		Updates(map[string]any{"email_notification_status": status, "email_notification_attempted_at": attemptedAt}).Error
 }

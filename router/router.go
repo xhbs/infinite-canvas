@@ -41,6 +41,9 @@ func New() *gin.Engine {
 	anonymousFiles.DELETE("/:id", func(c *gin.Context) {
 		handler.DeleteFile(c.Writer, c.Request, c.Param("id"))
 	})
+	delivery := api.Group("/v1/user-config/delivery", middleware.SessionAuth)
+	delivery.GET("", gin.WrapF(handler.DeliveryConfig))
+	delivery.POST("", gin.WrapF(handler.DeliveryConfig))
 	keys := api.Group("/v1/api-keys", middleware.SessionAuth)
 	keys.GET("", gin.WrapF(handler.CanvasAPIKeys))
 	keys.POST("", gin.WrapF(handler.CanvasAPIKeys))

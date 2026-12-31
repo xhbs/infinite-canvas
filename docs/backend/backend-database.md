@@ -41,6 +41,7 @@ description: 当前后端主要数据表与字段说明
 - `canvas_projects`
 - `canvas_api_keys`
 - `user_configs`
+- `upyun_references`
 - `file_upload_tickets`
 - `storage_objects`
 - `ai_call_logs`
@@ -137,6 +138,10 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 
 个人 API 密钥。主键 `id`，归属账号 `user_id` 建索引，`name` 为显示名，`token_hash` 为带唯一索引的单向摘要，`created_at` 为创建时间。撤销时按账号和密钥 ID 删除记录。删除用户时在同一事务中清理所属密钥。
 
+### upyun_references
+
+服务端生成的临时参考素材回收队列。`object_key` 为主键，`user_id` 和 `bucket` 标记账号和原服务名，`kind`、`task_id` 关联图片或视频任务，`check_after` 为允许回收的 Unix 秒数。任务运行时跳过，删除成功后移除记录。
+
 ### user_configs
 
 用户级配置和同步数据表。每个用户一行，模型配置、用户存储配置及其他同步数据继续保存在原有 text 字段中。
@@ -144,6 +149,7 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `user_id` | string | 用户 ID，主键 |
+| `delivery_config` | text | 按账号保存又拍云、视频通知和 SMTP 配置及修订号，仅由专用接口读写，响应隐藏密码 |
 | `model_config` | 大文本 | 用户偏好 JSON，例如默认模型、默认渠道标识和生成选项。S3/R2 和 WebDAV 的自动同步开关分别为 `syncStorageConfig`、`syncWebDAVStorageConfig` |
 | `storage_provider` | text | 用户存储配置 JSON，内部结构为 `{ "s3": {...}, "webdav": {...} }`，两类配置可保留但不能同时启用 |
 | `image_history` | text | 用户图片历史同步数据 |
@@ -287,7 +293,7 @@ AI 调用诊断日志实际写入后端服务器文件，默认目录为 `data/l
 | `started_at` | string | 上游开始时间 |
 | `completed_at` | string | 完成时间 |
 | `last_polled_at` | string | 最近轮询时间 |
-| `email_notification_status` | string | 视频邮件通知状态：`pending`、`sending`、`sent`；SMTP 未配置的任务为空 |
+| `email_notification_status` | string | 视频邮件通知状态，pending、sending、sent、skipped。未启用通知时为空 |
 | `email_notification_attempted_at` | string | 最近一次邮件发送尝试时间，用于重试退避和恢复中断发送 |
 
 后台轮询器按 `status + created_at` 查询未完成任务；旧数据库中如果残留废弃列，不再参与代码查询。

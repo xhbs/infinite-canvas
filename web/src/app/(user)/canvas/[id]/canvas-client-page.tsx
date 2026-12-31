@@ -1554,7 +1554,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     taskBackend: undefined,
                     videoPreparationStage: undefined,
                     videoTaskStatus: undefined,
-                    ...(node.metadata.videoPreparationStage ? { videoTaskId: undefined, videoTaskVideoId: undefined, videoTaskTranslation: undefined, videoTaskUpyunReferenceKeys: undefined } : {}),
+                    ...(node.metadata.videoPreparationStage ? { videoTaskId: undefined, videoTaskVideoId: undefined, videoTaskTranslation: undefined } : {}),
                     ...(node.metadata.status === "stopping" || node.metadata.status === "stopped" || node.metadata.videoPreparationStage
                         ? { status: node.metadata.content ? NODE_STATUS_SUCCESS : "idle" as const, errorDetails: undefined }
                         : {}),
@@ -1665,7 +1665,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     taskBackend: undefined,
                     videoPreparationStage: undefined,
                     videoTaskStatus: undefined,
-                    ...(node.metadata.videoPreparationStage ? { videoTaskId: undefined, videoTaskVideoId: undefined, videoTaskTranslation: undefined, videoTaskUpyunReferenceKeys: undefined } : {}),
+                    ...(node.metadata.videoPreparationStage ? { videoTaskId: undefined, videoTaskVideoId: undefined, videoTaskTranslation: undefined } : {}),
                     ...(node.metadata.status === "stopping" || node.metadata.status === "stopped" || node.metadata.videoPreparationStage
                         ? { status: node.metadata.content ? NODE_STATUS_SUCCESS : "idle" as const, errorDetails: undefined }
                         : {}),
@@ -4035,7 +4035,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                         metadata: { prompt, cameraControl: sourceNode?.metadata?.cameraControl, styleId: sourceNode?.metadata?.styleId, styleName: sourceNode?.metadata?.styleName, stylePrompt: sourceNode?.metadata?.stylePrompt, voicePresetId: sourceNode?.metadata?.voicePresetId, voicePresetName: sourceNode?.metadata?.voicePresetName, voicePresetRoles: sourceNode?.metadata?.voicePresetRoles, status: NODE_STATUS_LOADING, model: videoGenerationConfig.model, channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId, workflowRef, size: videoGenerationConfig.size, seconds: videoGenerationConfig.videoSeconds, vquality: videoGenerationConfig.vquality, mode: videoGenerationConfig.videoMode, negativePrompt: videoGenerationConfig.videoNegativePrompt, multiShot: videoGenerationConfig.videoMultiShot, shotType: videoGenerationConfig.videoShotType, generateAudio: videoGenerationConfig.videoGenerateAudio, characterOrientation: videoGenerationConfig.videoCharacterOrientation, watermark: videoGenerationConfig.videoWatermark, references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, firstFrame, lastFrame }), annotationImageSnapshots: videoReferenceImages.flatMap((reference) => { const snapshot = annotationImageSnapshot(reference); return snapshot ? [snapshot] : []; }), annotationFirstFrameSnapshot: firstFrame ? annotationImageSnapshot(firstFrame) || undefined : undefined, annotationLastFrameSnapshot: lastFrame ? annotationImageSnapshot(lastFrame) || undefined : undefined, firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId, lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId, klingImageNodeIds: sourceNode?.metadata?.klingImageNodeIds, klingMultiPrompt: sourceNode?.metadata?.klingMultiPrompt, klingElementList: sourceNode?.metadata?.klingElementList, startedAt: generationStartedAt, progress: 0, clientTaskId, videoTaskId: clientTaskId, videoPreparationStage: "preparing", videoTaskStatus: undefined, videoDraft: videoGenerationConfig.videoMode === "draft", videoDraftTaskId: draftTaskId, videoPollingError: false, videoTaskTerminal: false },
                     };
                     pendingChildIds = [videoId];
-                    setNodes((prev) => (isEmptyVideoNode ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...videoNode.metadata, taskBackend: undefined, videoTaskVideoId: undefined, videoTaskUpyunReferenceKeys: undefined, videoTaskTranslation: undefined } } : {}) } : node)) : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode]));
+                    setNodes((prev) => (isEmptyVideoNode ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...videoNode.metadata, taskBackend: undefined, videoTaskVideoId: undefined, videoTaskTranslation: undefined } } : {}) } : node)) : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode]));
                     if (!isEmptyVideoNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }]);
                     submittedTask = { nodeId: videoId, id: clientTaskId };
                     const videoTask = await submitNodeTask(videoId, clientTaskId, async (signal, onServerTask) => workflowRef
@@ -4884,7 +4884,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
             setNodes((prev) => prev.map((item) => {
                 const isRetryTarget = item.id === retryTargetId;
                 if (!isRetryTarget && !(retryMirrorsRoot && item.id === retryBatchRootId)) return item;
-                return { ...item, metadata: { ...item.metadata, clientTaskId: isRetryTarget ? retryClientTaskId || undefined : undefined, taskBackend: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined, content: undefined, storageKey: "", ...(isCanvasImageNodeType(item.type) ? { annotationDocument: undefined, annotations: undefined } : {}), progress: 0, startedAt: retryStartedAt, ...(item.type === CanvasNodeType.Video ? { mode: generationConfig.videoMode, videoDraft: generationConfig.videoMode === "draft", videoDraftTaskId: undefined, videoTaskId: retryVideoTaskId, videoTaskVideoId: undefined, videoPreparationStage: "preparing" as const, videoTaskStatus: undefined, videoTaskUpyunReferenceKeys: undefined, upstreamVideoUrl: undefined, videoPollingError: false, videoTaskTerminal: false, videoTaskTranslation: undefined } : {}), ...(isCanvasImageNodeType(item.type) ? { imageTaskId: isRetryTarget || retryMirrorsRoot && !retryWorkflowRef ? retryImageTaskId : undefined, imageTaskResultId: undefined } : {}), ...(item.type === CanvasNodeType.Audio ? { audioTaskId: retryAudioTaskId, audioTaskResultId: undefined } : {}) } };
+                return { ...item, metadata: { ...item.metadata, clientTaskId: isRetryTarget ? retryClientTaskId || undefined : undefined, taskBackend: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined, content: undefined, storageKey: "", ...(isCanvasImageNodeType(item.type) ? { annotationDocument: undefined, annotations: undefined } : {}), progress: 0, startedAt: retryStartedAt, ...(item.type === CanvasNodeType.Video ? { mode: generationConfig.videoMode, videoDraft: generationConfig.videoMode === "draft", videoDraftTaskId: undefined, videoTaskId: retryVideoTaskId, videoTaskVideoId: undefined, videoPreparationStage: "preparing" as const, videoTaskStatus: undefined, upstreamVideoUrl: undefined, videoPollingError: false, videoTaskTerminal: false, videoTaskTranslation: undefined } : {}), ...(isCanvasImageNodeType(item.type) ? { imageTaskId: isRetryTarget || retryMirrorsRoot && !retryWorkflowRef ? retryImageTaskId : undefined, imageTaskResultId: undefined } : {}), ...(item.type === CanvasNodeType.Audio ? { audioTaskId: retryAudioTaskId, audioTaskResultId: undefined } : {}) } };
             }));
 
             try {
@@ -6579,7 +6579,6 @@ function applyCanvasVideoTaskUpdate(nodes: CanvasNodeData[], nodeId: string, tas
             videoDraft: draft,
             videoDraftTaskId: task.draft_task_id || (draft && !task.parameter_translation ? task.task_id || task.id : undefined) || node.metadata?.videoDraftTaskId,
             videoTaskVideoId: task.video_id || node.metadata?.videoTaskVideoId,
-            videoTaskUpyunReferenceKeys: task.upyunReferenceKeys ?? node.metadata?.videoTaskUpyunReferenceKeys,
             upstreamVideoUrl: task.upstreamVideoUrl || task.video_url || task.url || node.metadata?.upstreamVideoUrl,
             videoPollingError: false,
             videoTaskTerminal: failed,
@@ -6885,7 +6884,6 @@ function canvasVideoTaskFromMetadata(metadata?: CanvasNodeMetadata): VideoRespon
         id: canvasVideoTaskId(metadata),
         task_id: metadata?.videoTaskId,
         video_id: metadata?.videoTaskVideoId,
-        upyunReferenceKeys: metadata?.videoTaskUpyunReferenceKeys,
         model: metadata?.model,
         status: metadata?.videoTaskStatus,
         progress: metadata?.progress,

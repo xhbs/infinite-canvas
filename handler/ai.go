@@ -473,6 +473,13 @@ func summarizeMultipartAIRequest(body []byte, contentType string) string {
 		return "multipart/form-data"
 	}
 	defer form.RemoveAll()
+	for _, values := range form.Value {
+		for i, value := range values {
+			if strings.HasPrefix(value, "data:") || strings.Contains(value, ";base64,") {
+				values[i] = fmt.Sprintf("[redacted media len=%d]", len(value))
+			}
+		}
+	}
 	summary := map[string]any{"fields": form.Value}
 	files := []map[string]any{}
 	for field, headers := range form.File {
@@ -512,6 +519,10 @@ func readUpstreamAIErrorMessage(body []byte, statusCode int) string {
 
 func redactLargeImages(value *any) {
 	switch typed := (*value).(type) {
+	case string:
+		if strings.HasPrefix(typed, "data:") {
+			*value = fmt.Sprintf("[redacted media len=%d]", len(typed))
+		}
 	case map[string]any:
 		for key, item := range typed {
 			if text, ok := item.(string); ok && (strings.HasPrefix(text, "data:image/") || strings.HasPrefix(text, "data:video/") || strings.HasPrefix(text, "data:audio/") || len(text) > 2048 && looksLikeBase64(text)) {

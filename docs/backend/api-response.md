@@ -76,3 +76,7 @@ description: 业务接口统一响应结构与前端处理约定
 - `_parameterTranslation` 是系统内部负载。后端从选中的账号或系统渠道读取原文，转译后只向供应商发送配置里的方法、地址、请求头、查询参数和请求体。
 - 图片 JSON 结果归一为 `{ data: [{ url }] }`；音频 URL 归一为 `{ provider: "parameter-translation", audio_url }`。配置直接返回文件时沿用二进制响应及 MIME。失败仍用现有 `Fail` 业务结构。
 - 视频沿用现有任务响应，增加 `parameter_translation: true` 标记；私有查询快照和公共渠道脚本不随响应返回。创建、查询、完成和失败均进入现有任务管理，失败不重发默认请求。
+
+## 账号临时上传与视频邮件通知
+
+登录后通过 `GET /api/v1/user-config/delivery` 读取当前账号的 `revision`、`upyun`、`email` 和 `serverSMTP`。使用相同路径 POST 保存完整配置并携带读取时的修订号，冲突时返回业务错误。两个密码字段在响应中均为空，`hasPassword` 表示已有凭据。密码留空时沿用同一操作员和服务名、同一 SMTP 主机和用户名的凭据。MCP 按任务账号使用配置。

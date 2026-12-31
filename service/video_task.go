@@ -109,7 +109,11 @@ func CreateVideoTask(input VideoTaskCreateInput) (model.VideoTask, error) {
 		CreatedAt:                    current,
 		UpdatedAt:                    current,
 	}
-	if VideoTaskEmailNotificationsEnabled() {
+	delivery, configErr := loadDeliveryConfig(task.UserID)
+	if configErr != nil {
+		log.Printf("load video notification settings failed id=%s", task.ID)
+	}
+	if delivery.Email.Enabled || configErr != nil {
 		task.EmailNotificationStatus = "pending"
 	}
 	if IsCompletedVideoTaskStatus(task.Status) || task.VideoURL != "" {
@@ -228,6 +232,15 @@ func StartVideoTaskPoller(poll VideoTaskPollFunc) {
 	videoTaskPollerMu.Unlock()
 	videoTaskPollerOnce.Do(func() {
 		go runVideoTaskPoller()
+		go retryVideoTaskEmailNotifications()
+		go func() {
+			ticker := time.NewTicker(15 * time.Second)
+			defer ticker.Stop()
+			for {
+				cleanupUpyunReferences()
+				<-ticker.C
+			}
+		}()
 	})
 	WakeVideoTaskPoller()
 }

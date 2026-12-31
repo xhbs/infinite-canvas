@@ -16,6 +16,23 @@ func UserConfig(w http.ResponseWriter, r *http.Request) {
 	OK(w, config)
 }
 
+func DeliveryConfig(w http.ResponseWriter, r *http.Request) {
+	var input *service.DeliveryConfig
+	if r.Method == http.MethodPost {
+		input = &service.DeliveryConfig{}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(input); err != nil {
+			Fail(w, "配置格式无效")
+			return
+		}
+	}
+	result, err := service.AccountDeliveryConfig(r.Context(), input)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
+}
+
 func SaveUserModelConfig(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Config json.RawMessage `json:"config"`

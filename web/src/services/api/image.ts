@@ -7,7 +7,7 @@ import { findParameterTranslation, normalizeTranslationAspectRatio, translationB
 import { dataUrlToFile } from "@/lib/image-utils";
 import { dataUrlToGeminiInlineData, isGeminiConfig } from "@/lib/gemini";
 import { imageToDataUrl, resolveImageUrl, type UploadedImage } from "@/services/image-storage";
-import { deleteUpyunReferenceFile, isUpyunReferenceStorageReady, loadUpyunReferenceStorage, uploadUpyunReferenceFile } from "@/services/upyun-reference-storage";
+import { taskReferenceAddress } from "./task-reference";
 import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
@@ -52,7 +52,6 @@ export type CanvasImageTask = {
     completed_at?: string;
     error?: { message?: string };
     error_detail?: string;
-    upyunReferenceKeys?: string[];
 };
 export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; outputFormat?: "gif"; signal?: AbortSignal; onServerTask?: () => void };
 
@@ -88,7 +87,6 @@ const QUALITY_ALIASES: Record<string, string> = {
 };
 const IMAGE_REQUEST_TIMEOUT_SECONDS = 600;
 const PROMPT_REWRITE_GUARD_PREFIX = "Use the following text as the complete prompt. Do not rewrite it:";
-const chengmengUpyunReferenceKeys = new Map<string, string[]>();
 
 function isChengmengImageModel(model: string) {
     return model.trim().toLowerCase() === "gpt-image-2-chengmeng";
@@ -96,28 +94,6 @@ function isChengmengImageModel(model: string) {
 
 function isCanvasImageTaskTerminal(status: string | undefined) {
     return ["completed", "complete", "done", "succeeded", "success", "failed", "failure", "error", "expired", "cancelled", "canceled"].includes((status || "").trim().toLowerCase());
-}
-
-async function cleanupChengmengUpyunReferences(objectKeys: string[]) {
-    const remaining: string[] = [];
-    for (const objectKey of objectKeys) {
-        try {
-            await deleteUpyunReferenceFile(objectKey);
-        } catch {
-            remaining.push(objectKey);
-        }
-    }
-    return remaining;
-}
-
-async function finalizeChengmengUpyunReferences(task: CanvasImageTask) {
-    if (!isCanvasImageTaskTerminal(task.status)) return task;
-    const objectKeys = task.upyunReferenceKeys?.length ? task.upyunReferenceKeys : chengmengUpyunReferenceKeys.get(task.id) || [];
-    if (!objectKeys.length) return task;
-    const remaining = await cleanupChengmengUpyunReferences(objectKeys);
-    if (remaining.length) chengmengUpyunReferenceKeys.set(task.id, remaining);
-    else chengmengUpyunReferenceKeys.delete(task.id);
-    return { ...task, upyunReferenceKeys: remaining };
 }
 
 function normalizeQuality(quality: string) {
@@ -464,7 +440,7 @@ async function imageTranslationInput(config: AiConfig, prompt: string, reference
             quality: config.quality,
             count: params.n,
             outputFormat: params.outputFormat || "",
-            images: await Promise.all(references.map(async (ref) => ref.annotationStatus ? imageToDataUrl(ref) : publicHttpUrl(ref.url) || publicHttpUrl(ref.dataUrl) || imageToDataUrl(ref))),
+            images: await Promise.all(references.map(async (ref) => ref.annotationStatus ? imageToDataUrl(ref) : taskReferenceAddress(ref.storageKey, ref.url, ref.dataUrl) || imageToDataUrl(ref))),
         },
     };
 }
@@ -519,26 +495,18 @@ function waitForTaskPoll(signal?: AbortSignal) {
 
 export async function createCanvasImageTask(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions = {}): Promise<CanvasImageTask> {
     assertCanvasImageAnnotationsReady(references);
-    const upyunReferenceKeys: string[] = [];
-    try {
-        const request = await createCanvasImageTaskRequest({ ...config, count: "1" }, prompt, references, options, upyunReferenceKeys);
-        options.signal?.throwIfAborted();
-        options.onServerTask?.();
-        const response = await fetch("/api/v1/canvas/image-tasks", request);
-        if (!response.ok) {
-            const error = await fetchErrorDetail(response, "图片任务创建失败");
-            throw new ImageRequestError(error.message, error.detail);
-        }
-        const payload = (await response.json()) as { code?: number; msg?: string; data?: CanvasImageTask };
-        if (payload.code !== 0 || !payload.data) throw new ImageRequestError(payload.msg || "图片任务创建失败", payload);
-        refreshRemoteUser(config);
-        const task = { ...payload.data, ...(upyunReferenceKeys.length ? { upyunReferenceKeys: [...upyunReferenceKeys] } : {}) };
-        if (upyunReferenceKeys.length && !isCanvasImageTaskTerminal(task.status)) chengmengUpyunReferenceKeys.set(task.id, [...upyunReferenceKeys]);
-        return finalizeChengmengUpyunReferences(task);
-    } catch (error) {
-        await cleanupChengmengUpyunReferences(upyunReferenceKeys);
-        throw error;
+    const request = await createCanvasImageTaskRequest({ ...config, count: "1" }, prompt, references, options);
+    options.signal?.throwIfAborted();
+    options.onServerTask?.();
+    const response = await fetch("/api/v1/canvas/image-tasks", request);
+    if (!response.ok) {
+        const error = await fetchErrorDetail(response, "图片任务创建失败");
+        throw new ImageRequestError(error.message, error.detail);
     }
+    const payload = (await response.json()) as { code?: number; msg?: string; data?: CanvasImageTask };
+    if (payload.code !== 0 || !payload.data) throw new ImageRequestError(payload.msg || "图片任务创建失败", payload);
+    refreshRemoteUser(config);
+    return payload.data;
 }
 
 export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSignal): Promise<CanvasImageTask> {
@@ -552,10 +520,10 @@ export async function pollCanvasImageTaskStatus(taskId: string, signal?: AbortSi
     }
     const payload = (await response.json()) as { code?: number; msg?: string; data?: CanvasImageTask };
     if (payload.code !== 0 || !payload.data) throw new ImageRequestError(payload.msg || "读取图片任务失败", payload);
-    return finalizeChengmengUpyunReferences(payload.data);
+    return payload.data;
 }
 
-async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions, upyunReferenceKeys: string[]): Promise<RequestInit> {
+async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions): Promise<RequestInit> {
     assertImageOutputFormatSupported(config, options.outputFormat);
     const nodeId = options.nodeId || config.aiLogContext?.nodeId || "";
     const tokenHeaders = { ...aiHeaders(config), ...serverCanvasHeaders(nodeId, nodeId && (!options.source || options.source === "canvas") ? options.sourceId : undefined) };
@@ -585,7 +553,7 @@ async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, re
                 if (ref.annotationStatus) return imageToDataUrl(ref);
                 const resolvedUrl = await resolveImageUrl(ref.storageKey, "");
                 for (const url of [ref.dataUrl, ref.url, resolvedUrl]) {
-                    const publicUrl = publicHttpUrl(url);
+                    const publicUrl = taskReferenceAddress(ref.storageKey, url);
                     if (publicUrl) return publicUrl;
                 }
                 return imageToDataUrl(ref);
@@ -607,29 +575,7 @@ async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, re
     if (references.length && isChengmengImageModel(config.model)) {
         if (references.length !== 1) throw new ImageRequestError("Chengmeng GPT Image 2 目前只支持一张参考图");
         const reference = references[0];
-        const resolvedUrl = await resolveImageUrl(reference.storageKey, "");
-        let imageUrl = "";
-        for (const value of reference.annotationStatus ? [] : [reference.url, resolvedUrl, reference.dataUrl]) {
-            const publicUrl = publicHttpUrl(value);
-            if (publicUrl && new URL(publicUrl).protocol === "https:") {
-                imageUrl = publicUrl;
-                break;
-            }
-        }
-        if (!imageUrl) {
-            const upyun = loadUpyunReferenceStorage();
-            if (!isUpyunReferenceStorageReady(upyun)) {
-                throw new ImageRequestError("Chengmeng 图片编辑需要公网 HTTPS 图片地址，请先配置又拍云参考图存储");
-            }
-            options.signal?.throwIfAborted();
-            const source = reference.annotationStatus ? await imageToDataUrl(reference) : await resolveImageUrl(reference.storageKey, reference.dataUrl || reference.url || "");
-            if (!source) throw new ImageRequestError("参考图片不可用，无法上传至又拍云");
-            const response = await fetch(source, { signal: options.signal });
-            if (!response.ok) throw new ImageRequestError(`读取参考图片失败：HTTP ${response.status}`);
-            const uploaded = await uploadUpyunReferenceFile(await response.blob(), reference.name || "reference.png", options.signal);
-            upyunReferenceKeys.push(uploaded.objectKey);
-            imageUrl = uploaded.url;
-        }
+        const imageUrl = reference.annotationStatus ? await imageToDataUrl(reference) : taskReferenceAddress(reference.storageKey, reference.url, reference.dataUrl) || await imageToDataUrl(reference);
         const body = {
             model: config.model,
             prompt: withPromptGuard(config, withSystemPrompt(config, prompt)),
@@ -902,18 +848,6 @@ function applyAgnesImageSize(
     body.ratio = normalizeAgnesImage21Ratio(config.size);
 }
 
-function publicHttpUrl(value?: string) {
-    if (!value || value.startsWith("blob:") || value.startsWith("data:")) return "";
-    try {
-        const url = new URL(value, typeof window === "undefined" ? undefined : window.location.origin);
-        if (!["http:", "https:"].includes(url.protocol)) return "";
-        if (["localhost", "127.0.0.1", "::1"].includes(url.hostname)) return "";
-        return url.href;
-    } catch {
-        return "";
-    }
-}
-
 export async function listCanvasImageTasks(config: AiConfig, sources: Array<"image-workbench" | "workflow" | "canvas"> = []) {
     if (!useUserStore.getState().token) return [];
     const query = sources.length ? `?${sources.map((source) => `source=${encodeURIComponent(source)}`).join("&")}` : "";
@@ -943,7 +877,7 @@ export async function batchCanvasImageTaskStatus(config: AiConfig, ids: string[]
     }
     const payload = (await response.json()) as { code?: number; msg?: string; data?: CanvasImageTask[] };
     if (payload.code !== 0 || !Array.isArray(payload.data)) throw new ImageRequestError(payload.msg || "读取图片任务失败", payload);
-    return Promise.all(payload.data.map(finalizeChengmengUpyunReferences));
+    return payload.data;
 }
 
 export async function deleteCanvasImageTask(config: AiConfig, task?: CanvasImageTask | null) {
