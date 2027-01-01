@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { App, Button, Modal, Segmented, Tooltip } from "antd";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { App, Button, Modal, Popconfirm, Segmented, Tooltip } from "antd";
 import { Download, Ellipsis, Eye, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Scissors, Settings2, TextWrap, Trash2, Upload, Video } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -96,7 +96,9 @@ export function CanvasNodeHoverToolbar({
 }: CanvasNodeHoverToolbarProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const toolbarRef = useRef<HTMLDivElement>(null);
+    const toolbarPressedRef = useRef(false);
     const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 0 });
+    const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [quickToolsConfigs, setQuickToolsConfigs] = useState(() => ({
         [IMAGE_QUICK_TOOLS_STORAGE_KEY]: { ids: defaultImageQuickToolIds, showLabels: true },
         [PANORAMA_QUICK_TOOLS_STORAGE_KEY]: { ids: defaultPanoramaQuickToolIds, showLabels: true },
@@ -142,6 +144,8 @@ export function CanvasNodeHoverToolbar({
     }, []);
 
     useEffect(() => {
+        toolbarPressedRef.current = false;
+        setDeleteConfirmOpen(false);
         setImageToolSettingsOpen(false);
         setTextPreviewOpen(false);
     }, [node?.id]);
@@ -196,9 +200,20 @@ export function CanvasNodeHoverToolbar({
         setImageToolSettingsOpen(true);
     }
 
+    const acceptToolbarClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+        const isKeyboardClick = event.detail === 0;
+        if (!isKeyboardClick && !toolbarPressedRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            return false;
+        }
+        toolbarPressedRef.current = false;
+        return true;
+    };
+
     const baseToolbarTools: ToolbarTool[] = [
         { id: "info", title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, onClick: () => onInfo(node) },
-        { id: "delete", title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
+        { id: "delete", title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, onClick: () => setDeleteConfirmOpen(true), danger: true },
     ];
     const nodeToolbarTools: ToolbarTool[] = [
         ...(canRetry ? [{ id: "retry", title: "重新生成", label: "重试", icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
@@ -271,17 +286,41 @@ export function CanvasNodeHoverToolbar({
                 style={{ left, top, maxWidth: "min(800px, calc(100% - 32px))", maxHeight: "calc(100% - 168px)", color: theme.node.text }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
-                    if (!imageToolSettingsOpen) onLeave();
+                    if (!imageToolSettingsOpen && !deleteConfirmOpen) onLeave();
                 }}
                 onMouseDown={(event) => event.stopPropagation()}
-                onPointerDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => {
+                    event.stopPropagation();
+                    toolbarPressedRef.current = true;
+                }}
             >
                 <span className="canvas-node-rim" aria-hidden="true" />
-                <ToolbarAction id="rename" title="重命名节点" label="重命名" icon={<Pencil className="size-4" />} onClick={() => onRename(node.id)} showLabel={showImageToolLabels} />
-                {toolbarTools.map((tool) => (
-                    <ToolbarAction key={tool.id} {...tool} showLabel={showImageToolLabels} />
+                <ToolbarAction id="rename" title="重命名节点" label="重命名" icon={<Pencil className="size-4" />} onClick={() => onRename(node.id)} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} />
+                {toolbarTools.map((tool) => tool.id === "delete" ? (
+                    <Popconfirm
+                        key={tool.id}
+                        open={deleteConfirmOpen}
+                        onOpenChange={(open) => {
+                            if (!open) setDeleteConfirmOpen(false);
+                        }}
+                        title="确认删除该节点？"
+                        okText="删除"
+                        cancelText="取消"
+                        okButtonProps={{ danger: true }}
+                        zIndex={120}
+                        onConfirm={() => {
+                            setDeleteConfirmOpen(false);
+                            onDelete(node);
+                        }}
+                    >
+                        <span className="inline-flex">
+                            <ToolbarAction {...tool} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} />
+                        </span>
+                    </Popconfirm>
+                ) : (
+                    <ToolbarAction key={tool.id} {...tool} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} />
                 ))}
-                {hasImage ? <ToolbarAction id="more" title="配置快捷工具" label="更多" icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} showLabel={showImageToolLabels} /> : null}
+                {hasImage ? <ToolbarAction id="more" title="配置快捷工具" label="更多" icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} /> : null}
             </div>
             {hasImage ? (
                 <ImageToolSettingsModal
@@ -406,12 +445,21 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
     );
 }
 
-function ToolbarAction({ title, label, icon, onClick, showLabel, active = false, danger = false }: ToolbarTool & { showLabel: boolean }) {
+function ToolbarAction({ title, label, icon, onClick, canAcceptClick, showLabel, active = false, danger = false }: ToolbarTool & { canAcceptClick: (event: ReactMouseEvent<HTMLButtonElement>) => boolean; showLabel: boolean }) {
     const hasText = showLabel && Boolean(label);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     return (
         <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color={theme.node.panel}>
-            <button type="button" data-danger={danger || undefined} className={`group relative flex h-12 items-center whitespace-nowrap ${danger ? "text-[var(--destructive)]" : ""}`} onClick={onClick} aria-label={title}>
+            <button
+                type="button"
+                data-danger={danger || undefined}
+                className={`group relative flex h-12 items-center whitespace-nowrap ${danger ? "text-[var(--destructive)]" : ""}`}
+                onClick={(event) => {
+                    if (!canAcceptClick(event)) return;
+                    onClick();
+                }}
+                aria-label={title}
+            >
                 <span className={`canvas-glass-action flex h-8 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition ${active ? "[background:var(--brand-accent-soft)] [color:var(--brand-accent)]" : ""}`}>
                     {icon}
                     {hasText ? <span>{label}</span> : null}

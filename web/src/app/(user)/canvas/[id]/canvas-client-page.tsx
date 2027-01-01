@@ -1872,7 +1872,6 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
         }
 
         setSelectedNodeIds(nextSelected);
-        setToolbarNodeId(nextSelected.size === 1 && nextSelected.has(nodeId) ? nodeId : null);
         const dragIds = new Set(nextSelected);
         currentNodes.forEach((node) => {
             if (!nextSelected.has(node.id)) return;
@@ -1952,6 +1951,14 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
         alignmentContextRef.current = null;
         setDropTargetGroupId(null);
         setAlignmentGuides({});
+        if (selectedNodeIdsRef.current.size === 1) {
+            const [onlySelectedId] = selectedNodeIdsRef.current;
+            window.requestAnimationFrame(() => {
+                if (!nodeDraggingRef.current && selectedNodeIdsRef.current.size === 1 && selectedNodeIdsRef.current.has(onlySelectedId)) {
+                    setToolbarNodeId(onlySelectedId);
+                }
+            });
+        }
         if (wasClick && clickedNodeId) {
             const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
             if (clickedNode?.type === CanvasNodeType.Group) {

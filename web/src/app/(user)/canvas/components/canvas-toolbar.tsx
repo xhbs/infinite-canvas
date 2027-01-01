@@ -1,6 +1,6 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Button, Segmented, Switch } from "antd";
+import { Button, Popconfirm, Segmented, Switch } from "antd";
 import { Brush, CircleDot, Eraser, Film, Globe2, Grid2x2, Hand, Image as ImageIcon, Info, Layers3, Library, Moon, MousePointer2, Music2, Palette, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
@@ -63,6 +63,7 @@ export function CanvasToolbar({
     onSetCanvasStyle: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
+    const deletePressedRef = useRef(false);
     const colorTheme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const theme = canvasThemes[colorTheme];
@@ -70,11 +71,17 @@ export function CanvasToolbar({
     const [tipX, setTipX] = useState(0);
     const [uploadOpen, setUploadOpen] = useState(false);
     const [appearanceOpen, setAppearanceOpen] = useState(false);
+    const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [panelX, setPanelX] = useState(0);
     const dockStyle = { background: "var(--glass-surface)", borderColor: "var(--glass-border)", color: theme.toolbar.item, boxShadow: "var(--glass-shadow), inset 0 1px 0 var(--glass-highlight)" };
     const hoverStyle = { background: "var(--brand-accent-soft)", color: "var(--brand-accent)" };
     const activeStyle = hoverStyle;
     const tip = hovered ? toolLabel(hovered) : "";
+
+    useEffect(() => {
+        deletePressedRef.current = false;
+        if (!selectedCount) setDeleteConfirmOpen(false);
+    }, [selectedCount]);
 
     useEffect(() => {
         const closePanels = (event: PointerEvent) => {
@@ -173,9 +180,50 @@ export function CanvasToolbar({
                 {selectedCount ? (
                     <>
                         <Divider theme={theme} />
-                        <ToolbarButton id="tool-delete" label="删除选中" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onDelete} danger>
-                            <Trash2 className="size-4.5" />
-                        </ToolbarButton>
+                        <Popconfirm
+                            open={deleteConfirmOpen}
+                            onOpenChange={(open) => {
+                                if (!open) setDeleteConfirmOpen(false);
+                            }}
+                            title={selectedCount > 1 ? `确认删除选中的 ${selectedCount} 个节点？` : "确认删除选中的节点？"}
+                            okText="删除"
+                            cancelText="取消"
+                            okButtonProps={{ danger: true }}
+                            zIndex={120}
+                            onConfirm={() => {
+                                setDeleteConfirmOpen(false);
+                                onDelete();
+                            }}
+                        >
+                            <span
+                                onPointerDown={() => {
+                                    deletePressedRef.current = true;
+                                }}
+                            >
+                                <ToolbarButton
+                                    id="tool-delete"
+                                    label="删除选中"
+                                    hovered={hovered}
+                                    hoverStyle={hoverStyle}
+                                    wrapRef={wrapRef}
+                                    onTipX={setTipX}
+                                    onHover={setHovered}
+                                    onClick={(event) => {
+                                        const isKeyboardClick = event.detail === 0;
+                                        if (!isKeyboardClick && !deletePressedRef.current) {
+                                            event.preventDefault();
+                                            event.stopPropagation();
+                                            return;
+                                        }
+                                        deletePressedRef.current = false;
+                                        setDeleteConfirmOpen(true);
+                                    }}
+                                    danger
+                                >
+                                    <Trash2 className="size-4.5" />
+                                </ToolbarButton>
+                            </span>
+                        </Popconfirm>
                     </>
                 ) : null}
                 <Divider theme={theme} />
