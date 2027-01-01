@@ -11,6 +11,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -106,7 +107,14 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 	clientID := readClientVideoTaskID(r)
 	projectID := strings.TrimSpace(r.Header.Get("X-Canvas-Project-Id"))
 	nodeID := readVideoTaskSourceID(r)
-	if projectID != "" && nodeID != "" && readVideoTaskSource(r) == "canvas" {
+	isCanvas := projectID != "" && nodeID != "" && readVideoTaskSource(r) == "canvas"
+	channel, userChannelID, err := selectAIRequestChannel(r, user, modelName, r.Header.Get("X-Model-Channel-ID"), true)
+	if err != nil {
+		log.Printf("AI video select channel failed: model=%s err=%v", modelName, err)
+		failAIChannelSelect(w, err, "AI 接口请求失败")
+		return
+	}
+	if isCanvas {
 		input, err := readCanvasVideoInput(body, contentType)
 		if err != nil {
 			Fail(w, "视频节点参数无效")
@@ -121,12 +129,23 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			OK(w, service.VideoTaskResponse(task))
 			return
 		}
-		r.Header.Set("X-Client-Video-Task-ID", task.ID)
-		defer service.FinishVideoSubmission(task, "")
-		done := make(chan struct{})
-		defer close(done)
-		go keepCanvasTaskLease("video", task.ID, done)
-	} else if clientID != "" {
+		bgReq := r.Clone(service.WithUser(context.Background(), user))
+		bgReq.Body = nil
+		bgReq.Header.Set("X-Client-Video-Task-ID", task.ID)
+		go func() {
+			done := make(chan struct{})
+			defer close(done)
+			go keepCanvasTaskLease("video", task.ID, done)
+			rec := httptest.NewRecorder()
+			defer func() {
+				service.FinishVideoSubmissionWithError(task, "", readRecorderFailureMessage(rec))
+			}()
+			executeVideoTaskSubmission(rec, bgReq, user, channel, userChannelID, body, contentType, modelName, startedAt)
+		}()
+		OK(w, service.VideoTaskResponse(task))
+		return
+	}
+	if clientID != "" {
 		existing, found, err := service.GetUserVideoTask(user.ID, clientID)
 		if err != nil {
 			FailError(w, err)
@@ -137,9 +156,25 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	executeVideoTaskSubmission(w, r, user, channel, userChannelID, body, contentType, modelName, startedAt)
+}
+
+func readRecorderFailureMessage(rec *httptest.ResponseRecorder) string {
+	var payload struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if json.Unmarshal(rec.Body.Bytes(), &payload) == nil && payload.Code != 0 {
+		return strings.TrimSpace(payload.Msg)
+	}
+	return ""
+}
+
+func executeVideoTaskSubmission(w http.ResponseWriter, r *http.Request, user model.AuthUser, channel model.ModelChannel, userChannelID string, body []byte, contentType, modelName string, startedAt time.Time) {
 	taskContext := context.Background()
 	if id := readClientVideoTaskID(r); id != "" {
 		var cleanup func()
+		var err error
 		taskContext, cleanup, err = service.CanvasTaskContext("video", user.ID, id)
 		if err != nil {
 			FailError(w, err)
@@ -152,12 +187,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		r = r.WithContext(requestContext)
 	}
-	channel, userChannelID, err := selectAIRequestChannel(r, user, modelName, r.Header.Get("X-Model-Channel-ID"), true)
-	if err != nil {
-		log.Printf("AI video select channel failed: model=%s err=%v", modelName, err)
-		failAIChannelSelect(w, err, "AI 接口请求失败")
-		return
-	}
+	var err error
 	credits := 0.0
 	if userChannelID == "" {
 		credits, err = service.ModelCost(modelName, readAIRequestResolution(body, contentType))

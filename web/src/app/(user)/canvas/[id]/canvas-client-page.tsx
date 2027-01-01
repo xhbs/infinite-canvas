@@ -3621,6 +3621,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 return;
             }
             let pendingChildIds: string[] = [];
+            let submittedMediaTaskId = "";
             const textTaskId = mode === "text" ? `client_text_task_${nanoid()}` : "";
             const generationStartedAt = Date.now();
             try {
@@ -3817,6 +3818,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     const isEmptyVideoNode = sourceNode?.type === CanvasNodeType.Video && (overwriteExisting || !sourceNode.metadata?.content);
                     const videoId = isEmptyVideoNode ? nodeId : nanoid();
                     const clientTaskId = `client_video_task_${nanoid()}`;
+                    submittedMediaTaskId = clientTaskId;
                     const parent = sourceNode?.position || { x: 0, y: 0 };
                     const canvasVideo: CanvasVideoInput = {
                         previousTaskId: isEmptyVideoNode ? sourceNode.metadata?.clientTaskId : undefined,
@@ -3881,6 +3883,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     const isEmptyAudioNode = sourceNode?.type === CanvasNodeType.Audio && (overwriteExisting || !sourceNode.metadata?.content);
                     const audioId = isEmptyAudioNode ? nodeId : nanoid();
                     const clientAudioTaskId = `client_audio_task_${nanoid()}`;
+                    submittedMediaTaskId = clientAudioTaskId;
                     const parent = sourceNode?.position || { x: 0, y: 0 };
                     const audioNode: CanvasNodeData = {
                         id: audioId,
@@ -3958,8 +3961,12 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 );
             } catch (error) {
                 if (mode !== "text") {
-                    message.error(error instanceof Error ? error.message : "任务提交失败");
                     await refreshSubmittedMedia();
+                    const accepted = submittedMediaTaskId
+                        && useCanvasStore.getState().projects.find((item) => item.id === projectId)?.nodes.some(
+                            (item) => item.metadata?.clientTaskId === submittedMediaTaskId && (item.metadata.status === NODE_STATUS_LOADING || item.metadata.status === NODE_STATUS_SUCCESS),
+                        );
+                    if (!accepted) message.error(error instanceof Error ? error.message : "任务提交失败");
                     return;
                 }
                 const errorDetails = error instanceof Error ? error.message : "生成失败";
@@ -4774,8 +4781,12 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                 await refreshSubmittedMedia();
             } catch (error) {
                 if (node.type !== CanvasNodeType.Text) {
-                    message.error(error instanceof Error ? error.message : "任务提交失败");
                     await refreshSubmittedMedia();
+                    const accepted = retryClientTaskId
+                        && useCanvasStore.getState().projects.find((item) => item.id === projectId)?.nodes.some(
+                            (item) => item.metadata?.clientTaskId === retryClientTaskId && (item.metadata.status === NODE_STATUS_LOADING || item.metadata.status === NODE_STATUS_SUCCESS),
+                        );
+                    if (!accepted) message.error(error instanceof Error ? error.message : "任务提交失败");
                     return;
                 }
                 if (retryClientTaskId && !isNodeTaskActive(retryTargetId, retryClientTaskId)) return;

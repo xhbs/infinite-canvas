@@ -75,8 +75,15 @@ type VideoTaskPollFunc func(context.Context, model.VideoTask) (VideoTaskPollUpda
 
 // 只有提交阶段提前退出才会命中。已收到上游回执或已停止的任务由各自的流程接管。
 func FinishVideoSubmission(task model.VideoTask, staleBefore string) {
+	FinishVideoSubmissionWithError(task, staleBefore, "")
+}
+
+func FinishVideoSubmissionWithError(task model.VideoTask, staleBefore, errMsg string) {
 	task.Status = "failed"
-	task.Error = "视频提交未完成，请检查请求日志和上游任务状态"
+	task.Error = strings.TrimSpace(errMsg)
+	if task.Error == "" {
+		task.Error = "视频提交未完成，请检查请求日志和上游任务状态"
+	}
 	task.CompletedAt = videoTaskTime(time.Now())
 	task.UpdatedAt = task.CompletedAt
 	changed, err := repository.FailUnsubmittedVideoTask(task, staleBefore)
