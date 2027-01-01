@@ -50,6 +50,7 @@ type CanvasNodeHoverToolbarProps = {
     onRetry: (node: CanvasNodeData) => void;
     onToggleFreeResize: (node: CanvasNodeData) => void;
     onDelete: (node: CanvasNodeData) => void;
+    compactMobile?: boolean;
 };
 
 type ToolbarTool = {
@@ -93,6 +94,7 @@ export function CanvasNodeHoverToolbar({
     onRetry,
     onToggleFreeResize,
     onDelete,
+    compactMobile = false,
 }: CanvasNodeHoverToolbarProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const toolbarRef = useRef<HTMLDivElement>(null);
@@ -167,9 +169,13 @@ export function CanvasNodeHoverToolbar({
     if (!node) return null;
 
     const anchorX = viewport.x + (node.position.x + node.width / 2) * viewport.k;
-    const left = Math.max(16 + toolbarSize.width / 2, Math.min(anchorX, viewportSize.width - 16 - toolbarSize.width / 2));
-    // 为 64px 顶栏及底部工具栏留出空间，缩放和平移时保持操作可见。
-    const top = Math.max(72 + toolbarSize.height, Math.min(viewport.y + node.position.y * viewport.k - 14, viewportSize.height - 96));
+    const left = compactMobile
+        ? viewportSize.width / 2
+        : Math.max(16 + toolbarSize.width / 2, Math.min(anchorX, viewportSize.width - 16 - toolbarSize.width / 2));
+    // 为 64px 顶栏及底部工具栏留出空间，缩放和平移时保持操作可见；手机端固定在顶栏下方单行展示，避免挡住节点本体。
+    const top = compactMobile
+        ? 68 + Math.max(toolbarSize.height, 40)
+        : Math.max(72 + toolbarSize.height, Math.min(viewport.y + node.position.y * viewport.k - 14, viewportSize.height - 96));
     const isImage = isCanvasImageNodeType(node.type);
     const isVideo = node.type === CanvasNodeType.Video;
     const isAudio = node.type === CanvasNodeType.Audio;
@@ -282,8 +288,12 @@ export function CanvasNodeHoverToolbar({
         <>
             <div
                 ref={toolbarRef}
-                className="canvas-glass-surface-strong canvas-node-surface canvas-node-toolbar fx-popover-in thin-scrollbar absolute z-[70] flex w-max flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-1.5 overflow-auto rounded-xl border px-2 py-0.5 text-[13px]"
-                style={{ left, top, maxWidth: "min(800px, calc(100% - 32px))", maxHeight: "calc(100% - 168px)", color: theme.node.text }}
+                className={
+                    compactMobile
+                        ? "canvas-glass-surface-strong canvas-node-surface canvas-node-toolbar fx-popover-in thin-scrollbar absolute z-[70] flex w-max flex-nowrap -translate-x-1/2 -translate-y-full items-center gap-x-1 overflow-x-auto rounded-xl border px-1.5 py-0 text-xs"
+                        : "canvas-glass-surface-strong canvas-node-surface canvas-node-toolbar fx-popover-in thin-scrollbar absolute z-[70] flex w-max flex-wrap -translate-x-1/2 -translate-y-full items-center justify-center gap-x-1.5 overflow-auto rounded-xl border px-2 py-0.5 text-[13px]"
+                }
+                style={{ left, top, maxWidth: compactMobile ? "calc(100% - 16px)" : "min(800px, calc(100% - 32px))", maxHeight: compactMobile ? undefined : "calc(100% - 168px)", color: theme.node.text }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
                     if (!imageToolSettingsOpen && !deleteConfirmOpen) onLeave();
@@ -295,7 +305,7 @@ export function CanvasNodeHoverToolbar({
                 }}
             >
                 <span className="canvas-node-rim" aria-hidden="true" />
-                <ToolbarAction id="rename" title="重命名节点" label="重命名" icon={<Pencil className="size-4" />} onClick={() => onRename(node.id)} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} />
+                <ToolbarAction id="rename" title="重命名节点" label="重命名" icon={<Pencil className={compactMobile ? "size-3.5" : "size-4"} />} onClick={() => onRename(node.id)} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} compact={compactMobile} />
                 {toolbarTools.map((tool) => tool.id === "delete" ? (
                     <Popconfirm
                         key={tool.id}
@@ -313,14 +323,14 @@ export function CanvasNodeHoverToolbar({
                             onDelete(node);
                         }}
                     >
-                        <span className="inline-flex">
-                            <ToolbarAction {...tool} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} />
+                        <span className="inline-flex shrink-0">
+                            <ToolbarAction {...tool} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} compact={compactMobile} />
                         </span>
                     </Popconfirm>
                 ) : (
-                    <ToolbarAction key={tool.id} {...tool} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} />
+                    <ToolbarAction key={tool.id} {...tool} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} compact={compactMobile} />
                 ))}
-                {hasImage ? <ToolbarAction id="more" title="配置快捷工具" label="更多" icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} /> : null}
+                {hasImage ? <ToolbarAction id="more" title="配置快捷工具" label="更多" icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} canAcceptClick={acceptToolbarClick} showLabel={showImageToolLabels} compact={compactMobile} /> : null}
             </div>
             {hasImage ? (
                 <ImageToolSettingsModal
@@ -445,7 +455,7 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
     );
 }
 
-function ToolbarAction({ title, label, icon, onClick, canAcceptClick, showLabel, active = false, danger = false }: ToolbarTool & { canAcceptClick: (event: ReactMouseEvent<HTMLButtonElement>) => boolean; showLabel: boolean }) {
+function ToolbarAction({ title, label, icon, onClick, canAcceptClick, showLabel, active = false, danger = false, compact = false }: ToolbarTool & { canAcceptClick: (event: ReactMouseEvent<HTMLButtonElement>) => boolean; showLabel: boolean; compact?: boolean }) {
     const hasText = showLabel && Boolean(label);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     return (
@@ -453,14 +463,14 @@ function ToolbarAction({ title, label, icon, onClick, canAcceptClick, showLabel,
             <button
                 type="button"
                 data-danger={danger || undefined}
-                className={`group relative flex h-12 items-center whitespace-nowrap ${danger ? "text-[var(--destructive)]" : ""}`}
+                className={`group relative flex shrink-0 ${compact ? "h-10" : "h-12"} items-center whitespace-nowrap ${danger ? "text-[var(--destructive)]" : ""}`}
                 onClick={(event) => {
                     if (!canAcceptClick(event)) return;
                     onClick();
                 }}
                 aria-label={title}
             >
-                <span className={`canvas-glass-action flex h-8 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition ${active ? "[background:var(--brand-accent-soft)] [color:var(--brand-accent)]" : ""}`}>
+                <span className={`canvas-glass-action flex ${compact ? "h-7.5" : "h-8"} items-center ${hasText ? (compact ? "gap-1.5 px-2" : "gap-2 px-2.5") : "justify-center px-2"} rounded-lg transition ${active ? "[background:var(--brand-accent-soft)] [color:var(--brand-accent)]" : ""}`}>
                     {icon}
                     {hasText ? <span>{label}</span> : null}
                 </span>

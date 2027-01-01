@@ -26,9 +26,12 @@ function responseHeaders(response: Response) {
         headers.delete("set-cookie");
         for (const cookie of cookies) headers.append("set-cookie", cookie);
     }
-    headers.delete("content-length");
+    const encoded = Boolean(headers.get("content-encoding"));
     headers.delete("content-encoding");
     headers.delete("transfer-encoding");
+    if (encoded) {
+        headers.delete("content-length");
+    }
     return headers;
 }
 

@@ -1168,6 +1168,9 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
     const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
 
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const isMobileViewport = size.width > 0 && size.width < 768;
+    const mobileDialogNode = isMobileViewport && dialogNodeId && !selectionBox && !referencePickerNodeId ? nodeById.get(dialogNodeId) || null : null;
+    const showMobileEditorSheet = Boolean(mobileDialogNode && mobileDialogNode.type !== CanvasNodeType.Group && mobileDialogNode.type !== CanvasNodeType.Director && mobileDialogNode.type !== CanvasNodeType.Draft);
     const toolbarNode = toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null;
     const infoNode = infoNodeId ? nodeById.get(infoNodeId) || null : null;
     const cropNode = cropNodeId ? nodeById.get(cropNodeId) || null : null;
@@ -5129,7 +5132,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                             isConnectionTarget={connectionTargetNodeId === node.id}
                             isConnecting={Boolean(connectingParams)}
                             referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" : referenceConnectedNodeIds.has(node.id) || !isCanvasReferenceNode(node) ? "disabled" : "available"}
-                            showPanel={dialogNodeId === node.id && !selectionBox}
+                            showPanel={!isMobileViewport && dialogNodeId === node.id && !selectionBox}
                             batchCount={batchChildCountById.get(node.id) || 0}
                             groupChildCount={groupChildCountById.get(node.id) || 0}
                             isGroupDropTarget={dropTargetGroupId === node.id}
@@ -5280,6 +5283,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     node={isNodeDragging || nodeImageSettingsOpen ? null : toolbarNode}
                     viewport={viewport}
                     viewportSize={size}
+                    compactMobile={isMobileViewport}
                     onKeep={keepNodeToolbar}
                     onLeave={hideNodeToolbar}
                     onInfo={(node) => setInfoNodeId(node.id)}
@@ -5314,8 +5318,69 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     onDelete={(node) => deleteNodes(new Set([node.id]))}
                 />
 
-                {selectedMergeNodes.length >= 2 ? (
-                    <div className="pointer-events-none absolute bottom-[76px] z-50 flex justify-center" style={{ left: 300, right: 16 }}>
+                {showMobileEditorSheet && mobileDialogNode ? (
+                    <div
+                        data-canvas-no-zoom
+                        className="canvas-mobile-sheet-wrap absolute inset-x-0 bottom-0 z-[90] flex max-h-[72dvh] flex-col px-2 pb-[calc(8px+env(safe-area-inset-bottom))]"
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onWheel={(event) => event.stopPropagation()}
+                    >
+                        <div
+                            className="canvas-glass-surface-strong flex min-h-0 flex-col overflow-hidden rounded-2xl border shadow-2xl"
+                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        >
+                            <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2" style={{ borderColor: theme.toolbar.border }}>
+                                <div className="min-w-0 truncate text-xs font-medium opacity-85">{mobileDialogNode.title || "编辑节点"}</div>
+                                <button
+                                    type="button"
+                                    aria-label="关闭编辑面板"
+                                    className="flex size-7 shrink-0 items-center justify-center rounded-lg opacity-80 transition hover:opacity-100"
+                                    style={{ background: theme.toolbar.itemHover, color: theme.node.text }}
+                                    onClick={() => setDialogNodeId(null)}
+                                >
+                                    <X className="size-4" />
+                                </button>
+                            </div>
+                            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto">
+                                {mobileDialogNode.type === CanvasNodeType.Config ? (
+                                    <CanvasConfigComposer
+                                        value={mobileDialogNode.metadata?.composerContent ?? mobileDialogNode.metadata?.prompt ?? ""}
+                                        inputs={configInputsById.get(mobileDialogNode.id) || []}
+                                        onChange={(composerContent) => handleConfigNodeChange(mobileDialogNode.id, { composerContent })}
+                                        onClose={() => setDialogNodeId(null)}
+                                    />
+                                ) : (
+                                    <CanvasNodePromptPanel
+                                        node={mobileDialogNode}
+                                        compactLayout
+                                        isRunning={runningNodeId === mobileDialogNode.id}
+                                        mentionReferences={mentionReferencesByNodeId.get(mobileDialogNode.id) || []}
+                                        connectedNodes={connectedNodesByNodeId.get(mobileDialogNode.id) || []}
+                                        videoFrameOptions={videoFrameOptionsByNodeId.get(mobileDialogNode.id) || []}
+                                        videoResourceOptions={videoResourceOptionsByNodeId.get(mobileDialogNode.id) || []}
+                                        onPromptChange={handleNodePromptChange}
+                                        onConfigChange={handleConfigNodeChange}
+                                        onGenerate={(nodeId, mode, prompt) => {
+                                            if (mobileDialogNode.metadata?.status === "stopped" && !prompt.trim()) void handleRetryNode(mobileDialogNode);
+                                            else void handleGenerateNode(nodeId, mode, prompt);
+                                        }}
+                                        onStop={handleStopNode}
+                                        onDisconnectReference={disconnectNodeReference}
+                                        onStartReferenceSelection={startNodeReferenceSelection}
+                                        onImageSettingsOpenChange={(open) => {
+                                            setNodeImageSettingsOpen(open);
+                                            if (open) setToolbarNodeId(null);
+                                        }}
+                                    />
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                ) : null}
+
+                {selectedMergeNodes.length >= 2 && !showMobileEditorSheet ? (
+                    <div className="pointer-events-none absolute bottom-[76px] z-50 flex justify-center" style={{ left: isMobileViewport ? 12 : 300, right: 16 }}>
                         <button
                             type="button"
                             className="canvas-glass-control pointer-events-auto flex h-10 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition hover:opacity-90"
@@ -5329,6 +5394,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     </div>
                 ) : null}
 
+                {!showMobileEditorSheet ? (
                 <CanvasToolbar
                     selectedCount={selectedNodeIds.size}
                     canvasTool={canvasTool}
@@ -5363,10 +5429,13 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                         void loadStyles().then(() => setCanvasStyleOpen(true)).catch((error) => message.error(error instanceof Error ? error.message : "获取风格失败"));
                     }}
                 />
+                ) : null}
 
-                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
+                {isMiniMapOpen && !showMobileEditorSheet ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 
-                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
+                {!showMobileEditorSheet ? (
+                    <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} compactMobile={isMobileViewport} />
+                ) : null}
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu

@@ -889,6 +889,22 @@ body:has(.canvas-ui) .ant-tooltip .ant-tooltip-inner {
     }
 }
 
+@media (max-width: 767px) {
+    .canvas-ui .canvas-toolbar-wrap {
+        bottom: calc(12px + env(safe-area-inset-bottom)) !important;
+    }
+
+    .canvas-ui .canvas-zoom-controls {
+        bottom: calc(76px + env(safe-area-inset-bottom));
+        left: 12px;
+    }
+
+    .canvas-ui .canvas-mini-map {
+        bottom: calc(128px + env(safe-area-inset-bottom));
+        left: 12px;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .canvas-ui *,
     .canvas-ui *::before,

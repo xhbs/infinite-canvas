@@ -42,9 +42,10 @@ type CanvasNodePromptPanelProps = {
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
     onImageSettingsOpenChange?: (open: boolean) => void;
+    compactLayout?: boolean;
 };
 
-export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], videoFrameOptions = [], videoResourceOptions = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], videoFrameOptions = [], videoResourceOptions = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, compactLayout = false }: CanvasNodePromptPanelProps) {
     const globalConfig = useEffectiveConfig();
     const modelCosts = useModelDirectory()?.modelCosts;
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -91,23 +92,79 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     return (
         <div
             data-canvas-no-zoom
-            className="canvas-glass-surface-strong canvas-node-surface canvas-node-editor relative rounded-2xl border p-3"
-            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            className={compactLayout ? "relative p-3" : "canvas-glass-surface-strong canvas-node-surface canvas-node-editor relative rounded-2xl border p-3"}
+            style={compactLayout ? { color: theme.node.text } : { background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            <span className="canvas-node-rim" aria-hidden="true" />
+            {compactLayout ? null : <span className="canvas-node-rim" aria-hidden="true" />}
             <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
             <CanvasPromptChipInput
                 value={prompt}
                 references={mentionReferences}
                 onChange={updatePrompt}
                 onSubmit={submit}
-                className="thin-scrollbar h-32 w-full resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
+                className={`thin-scrollbar ${compactLayout ? "h-24" : "h-32"} w-full resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none`}
                 style={{ background: "transparent", color: theme.node.text }}
                 placeholder={isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
             />
+            {compactLayout ? (
+                <div className="mt-2 flex min-w-0 flex-col gap-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        {mode === "image" ? <ModelPicker className="!h-9 min-w-[140px] flex-1" config={config} value={config.model} channelId={config.imageChannelId} workflowRef={node.type === CanvasNodeType.Gif ? undefined : node.metadata?.workflowRef} onWorkflowChange={node.type === CanvasNodeType.Gif ? undefined : (workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="image" onMissingConfig={() => openConfigDialog(true)} /> : null}
+                        {mode === "video" ? <ModelPicker className="!h-9 min-w-[140px] flex-1" config={config} value={config.model} channelId={config.videoChannelId} workflowRef={node.metadata?.workflowRef} onWorkflowChange={(workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="video" onMissingConfig={() => openConfigDialog(true)} /> : null}
+                        {mode === "audio" ? <ModelPicker className="!h-9 min-w-[140px] flex-1" config={config} value={config.model} channelId={config.audioChannelId || config.activeChannelId} workflowRef={node.metadata?.workflowRef} onWorkflowChange={(workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="audio" onMissingConfig={() => openConfigDialog(true)} /> : null}
+                        {mode === "text" ? <ModelPicker className="!h-9 min-w-[140px] flex-1" config={config} value={config.model} channelId={config.textChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="text" onMissingConfig={() => openConfigDialog(true)} /> : null}
+                        {mode === "image" ? (
+                            <CanvasImageSettingsPopover
+                                config={node.metadata?.workflowRef ? { ...config, model: "" } : config}
+                                placement="topLeft"
+                                buttonClassName="!h-9 !min-w-[120px] !flex-1 !justify-start !rounded-xl !px-2.5"
+                                onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
+                                onMissingConfig={() => openConfigDialog(true)}
+                                onOpenChange={onImageSettingsOpenChange}
+                                showSize={!isPanorama}
+                            />
+                        ) : mode === "video" ? (
+                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-9 !min-w-[120px] !flex-1 !justify-start !rounded-xl !px-2.5" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                        ) : mode === "audio" ? (
+                            <CanvasAudioSettingsPopover config={config} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} buttonClassName="!h-9 !min-w-[120px] !flex-1 !justify-start !rounded-xl !px-2.5" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                        ) : null}
+                        {mode === "video" || (mode === "image" && !isPanorama) ? (
+                            <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="!h-9 !min-w-[76px] !shrink-0 !justify-start !rounded-xl !px-2.5" />
+                        ) : null}
+                    </div>
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                        <div className="flex min-w-0 shrink-0 items-center gap-1">
+                            <Tooltip title="放大编辑">
+                                <Button type="text" className="!h-9 !w-9 !min-w-9 shrink-0 !rounded-full !bg-transparent !p-0 transition-colors hover:!bg-[var(--canvas-toolbar-hover)]" style={{ color: theme.node.text, "--canvas-toolbar-hover": theme.toolbar.itemHover } as React.CSSProperties} icon={<Maximize2 className="size-4" />} onClick={() => setExpanded(true)} aria-label="放大编辑" />
+                            </Tooltip>
+                            <CanvasPromptLibrary onSelect={updatePrompt} />
+                            {mode === "image" || mode === "video" ? <StyleSelector type={mode} value={node.metadata?.styleId} valueName={node.metadata?.styleName} compact buttonClassName="!h-9 !w-9 !min-w-9 !shrink-0 !rounded-full !p-0 transition-colors hover:!bg-[var(--canvas-toolbar-hover)]" onChange={(style) => onConfigChange(node.id, { styleId: style?.id, styleName: style?.name, stylePrompt: style?.prompt })} /> : null}
+                            {mode === "video" ? <CanvasVoicePresetSelector value={node.metadata?.voicePresetId} valueName={node.metadata?.voicePresetName} onChange={(preset) => onConfigChange(node.id, { voicePresetId: preset?.id, voicePresetName: preset?.name, voicePresetRoles: preset?.roles.map(({ alias, voiceDesign }) => ({ alias, voiceDesign })) })} /> : null}
+                        </div>
+                        <Button
+                            type="primary"
+                            danger={showStop}
+                            className="!h-10 !min-w-24 shrink-0 !rounded-xl !px-4"
+                            disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit))}
+                            onClick={canStop ? () => onStop(node.id) : submit}
+                            aria-label={canStop ? stopFailed ? "重试停止" : "停止" : isStopping ? "停止中" : "生成"}
+                        >
+                            <span className="relative inline-flex">
+                                <span className={`flex items-center gap-1.5${showStop ? " invisible" : ""}`}>
+                                    <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums"><CreditSymbol />{credits.toLocaleString()}</span>
+                                    {generating ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
+                                </span>
+                                {showStop ? <span className="absolute inset-0 flex items-center justify-center">
+                                    {isStopping && !stopFailed ? <LoaderCircle className="size-4 animate-spin" /> : <Square className="size-3.5" fill="currentColor" />}
+                                </span> : null}
+                            </span>
+                        </Button>
+                    </div>
+                </div>
+            ) : (
             <div className="mt-2 flex min-w-0 flex-col gap-2">
                 <div className="flex min-w-0 items-center justify-between gap-2">
                     <div className="flex min-w-0 shrink-0 items-center gap-1">
@@ -164,6 +221,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                     </Button>
                 </div>
             </div>
+            )}
             <Modal className="canvas-glass-modal" title="编辑提示词" open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
                     <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />

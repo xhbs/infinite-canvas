@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Compass, Focus, HelpCircle } from "lucide-react";
+import { Compass, Focus, HelpCircle, X } from "lucide-react";
 import { useState } from "react";
 import { Button, Modal, Tooltip } from "antd";
 
@@ -12,18 +12,33 @@ type CanvasZoomControlsProps = {
     onReset: () => void;
     isMiniMapOpen: boolean;
     onToggleMiniMap: () => void;
+    compactMobile?: boolean;
 };
 
-export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpen, onToggleMiniMap }: CanvasZoomControlsProps) {
+export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpen, onToggleMiniMap, compactMobile = false }: CanvasZoomControlsProps) {
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
+    const [expanded, setExpanded] = useState(false);
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const dockStyle = { background: "var(--glass-surface)", borderColor: "var(--glass-border)", color: theme.toolbar.item, boxShadow: "var(--glass-shadow), inset 0 1px 0 var(--glass-highlight)" };
     const activeStyle = { background: "var(--brand-accent-soft)", color: "var(--brand-accent)" };
+    const percent = `${Math.round(scale * 100)}%`;
 
     return (
         <div className="canvas-zoom-controls absolute bottom-5 left-5 z-50" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-            <div className="canvas-glass-surface flex h-14 items-center gap-1 rounded-xl border px-2" style={dockStyle}>
+            {compactMobile && !expanded ? (
+                <button
+                    type="button"
+                    aria-label="展开缩放与视图控制"
+                    className="canvas-glass-surface flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium tabular-nums"
+                    style={dockStyle}
+                    onClick={() => setExpanded(true)}
+                >
+                    <Focus className="size-3.5 opacity-75" />
+                    <span>{percent}</span>
+                </button>
+            ) : (
+            <div className={`canvas-glass-surface flex ${compactMobile ? "h-11" : "h-14"} items-center gap-1 rounded-xl border px-2`} style={dockStyle}>
                 <Tooltip title={isMiniMapOpen ? "关闭小地图" : "打开小地图"}>
                     <Button
                         type="text"
@@ -44,19 +59,23 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
                         max="500"
                         step="1"
                         value={Math.round(scale * 100)}
-                        className="w-24"
+                        className={compactMobile ? "w-20" : "w-24"}
                         style={{ accentColor: "var(--brand-accent)" }}
                         onChange={(event) => onScaleChange(Number(event.target.value) / 100)}
                         aria-label="放大/缩小画布"
                     />
                 </Tooltip>
                 <span className="w-10 text-right text-xs tabular-nums" style={{ color: theme.node.muted }}>
-                    {Math.round(scale * 100)}%
+                    {percent}
                 </span>
                 <Tooltip title="快捷键">
                     <Button type="text" className="!h-8 !w-8 !min-w-8 !rounded-lg !p-0 !transition-transform !duration-200 hover:!-translate-y-0.5 hover:!scale-110 active:!scale-95" style={shortcutsOpen ? activeStyle : { color: theme.toolbar.item }} icon={<HelpCircle className="size-4" />} onClick={() => setShortcutsOpen(true)} aria-label="快捷键" />
                 </Tooltip>
+                {compactMobile ? (
+                    <Button type="text" className="!h-8 !w-8 !min-w-8 !rounded-lg !p-0" style={{ color: theme.toolbar.item }} icon={<X className="size-4" />} onClick={() => setExpanded(false)} aria-label="收起缩放控制" />
+                ) : null}
             </div>
+            )}
             <Modal className="canvas-glass-modal" title="快捷键" open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>
                 <div className="space-y-3 border-t pt-4 text-sm" style={{ borderColor: theme.node.stroke }}>
                     <Shortcut label="单指拖动空白处" value="移动画布" />
