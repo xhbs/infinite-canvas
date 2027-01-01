@@ -129,7 +129,7 @@ export async function runWorkflowTask(token: string, input: WorkflowRunInput, si
 }
 
 export async function workflowMediaSource(url: string, _ref?: WorkflowRef, _provider?: "runninghub" | "comfyui"): Promise<string> {
-    if (/^https:\/\//i.test(url) || url.startsWith("data:")) return url;
+    if (/^https:\/\//i.test(url) || url.startsWith("data:") || url.startsWith("/api/files/") || url.startsWith("server:")) return url;
     if (!url) throw new Error("工作流素材地址为空");
     const response = await fetch(url);
     if (!response.ok) throw new Error(`读取工作流素材失败：${response.status}`);

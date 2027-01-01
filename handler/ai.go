@@ -169,6 +169,16 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		}
 		credits *= float64(readAIRequestCount(body, contentType, false))
 	}
+	refKind := "chat"
+	if strings.HasPrefix(path, "/images/") {
+		refKind = "image"
+	}
+	body, contentType, refs, err := service.PrepareTaskReferences(service.WithUser(r.Context(), user), refKind, "", modelName, body, contentType)
+	if err != nil {
+		Fail(w, err.Error())
+		return
+	}
+	defer refs.Finish()
 	if serveParameterTranslation(w, r, body, path, channel, user, credits, startedAt) {
 		return
 	}

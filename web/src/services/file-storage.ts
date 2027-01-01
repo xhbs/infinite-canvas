@@ -18,6 +18,15 @@ let storageConfigPromise: Promise<StorageConfig> | null = null;
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file", syncId?: string, tokenOverride?: string): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(input)).blob() : input;
+    const isLoggedIn = Boolean(tokenOverride || useUserStore.getState().token || useUserStore.getState().user);
+    if (isLoggedIn) {
+        const metadataUrl = blob.type.startsWith("video/") ? URL.createObjectURL(blob) : undefined;
+        try {
+            return await uploadMediaBlobToServer(blob, input instanceof File ? input.name : prefix, metadataUrl, tokenOverride);
+        } finally {
+            if (metadataUrl) URL.revokeObjectURL(metadataUrl);
+        }
+    }
     const uploaded = await autoSyncToCloud(syncId || blob, async () => {
         const metadataUrl = blob.type.startsWith("video/") ? URL.createObjectURL(blob) : undefined;
         try {

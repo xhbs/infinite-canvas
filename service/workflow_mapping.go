@@ -164,6 +164,9 @@ func validateWorkflowMedia(raw, mediaID string, comfyVideo bool) error {
 		}
 		return nil
 	}
+	if privateReferenceID(raw) != "" {
+		return nil
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
 		return fmt.Errorf("%s 只接受 data URL 或公开 HTTPS 地址", mediaID)

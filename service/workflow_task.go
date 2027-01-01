@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,8 +105,13 @@ func CreateWorkflowTask(ctx context.Context, user model.AuthUser, input Workflow
 		logInput.ResponseBody = string(encoded)
 		SaveAICallLog(logInput)
 	}()
+	userCtx := WithUser(ctx, user)
 	if resolved.Channel.Protocol == "comfyui" {
-		payload := comfyWorkflowPayload(resolved.Entry, input, overrides)
+		resolvedInput, resolveErr := resolveComfyWorkflowInput(userCtx, input)
+		if resolveErr != nil {
+			return WorkflowTaskResult{}, errors.Join(resolveErr, finishWorkflowTask(taskID, "failed", nil, resolveErr.Error(), nil))
+		}
+		payload := comfyWorkflowPayload(resolved.Entry, resolvedInput, overrides)
 		encoded, _ := json.Marshal(payload)
 		logInput.RequestBody = string(workflowLogJSON(string(encoded), ""))
 		request, queueErr := QueueComfyBridge(resolved.OwnerScope, resolved.OwnerID, resolved.Channel.BridgeID, taskID, resolved.Entry.Capability, payload)
@@ -115,7 +121,7 @@ func CreateWorkflowTask(ctx context.Context, user model.AuthUser, input Workflow
 		logInput.RequestBody = string(workflowLogJSON(request.PayloadJSON, ""))
 		return WorkflowTaskResult{ID: taskID, Status: "queued", Progress: 0}, nil
 	}
-	upstreamID, err := SubmitRunningHubTask(ctx, resolved.Channel, resolved.Entry, input, overrides, &logInput)
+	upstreamID, err := SubmitRunningHubTask(userCtx, resolved.Channel, resolved.Entry, input, overrides, &logInput)
 	if err != nil {
 		if finishErr := finishWorkflowTask(taskID, "failed", nil, err.Error(), nil); finishErr != nil {
 			return WorkflowTaskResult{}, errors.Join(err, finishErr)
@@ -524,6 +530,45 @@ func workflowLogJSON(raw, secret string) json.RawMessage {
 	}
 	encoded, _ := json.Marshal(redact(payload))
 	return encoded
+}
+
+func resolveComfyWorkflowInput(ctx context.Context, input WorkflowRunInput) (WorkflowRunInput, error) {
+	resolveList := func(values []string) ([]string, error) {
+		if len(values) == 0 {
+			return values, nil
+		}
+		out := make([]string, len(values))
+		for i, value := range values {
+			if privateReferenceID(strings.TrimSpace(value)) == "" {
+				out[i] = value
+				continue
+			}
+			data, mimeType, err := readWorkflowMedia(ctx, value, 64<<20)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
+		}
+		return out, nil
+	}
+	var err error
+	if input.ReferenceImages, err = resolveList(input.ReferenceImages); err != nil {
+		return input, err
+	}
+	if input.ReferenceVideos, err = resolveList(input.ReferenceVideos); err != nil {
+		return input, err
+	}
+	if input.ReferenceAudios, err = resolveList(input.ReferenceAudios); err != nil {
+		return input, err
+	}
+	if privateReferenceID(strings.TrimSpace(input.Mask)) != "" {
+		data, mimeType, err := readWorkflowMedia(ctx, input.Mask, 64<<20)
+		if err != nil {
+			return input, err
+		}
+		input.Mask = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
+	}
+	return input, nil
 }
 
 func comfyWorkflowPayload(entry model.WorkflowEntry, input WorkflowRunInput, overrides []WorkflowOverride) map[string]any {

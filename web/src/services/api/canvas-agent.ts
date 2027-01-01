@@ -1,6 +1,7 @@
 import { mimoTextModels } from "@/lib/mimo-tts";
 import { dataUrlToGeminiInlineData, geminiErrorMessage, isGeminiConfig } from "@/lib/gemini";
 import { aiApiUrl, aiHeaders, ImageRequestError, isEventStreamResponse, readJsonServerSentEvents, refreshRemoteUser } from "@/services/api/image";
+import { taskReferenceAddress } from "@/services/api/task-reference";
 import { imageToDataUrl } from "@/services/image-storage";
 import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
@@ -429,7 +430,8 @@ async function requestGeminiCompletion(config: CanvasAgentAiConfig, systemPrompt
         }
         const parts = await Promise.all((typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content).map(async (part) => {
             if (part.type === "text") return { text: part.text };
-            return dataUrlToGeminiInlineData(await imageToDataUrl({ dataUrl: part.image_url.url, url: part.image_url.url }));
+            const address = taskReferenceAddress(undefined, part.image_url.url);
+            return dataUrlToGeminiInlineData(address && (address.startsWith("/api/files/") || address.startsWith("server:")) ? address : await imageToDataUrl({ dataUrl: part.image_url.url, url: part.image_url.url }));
         }));
         return { role: "user", parts };
     }));

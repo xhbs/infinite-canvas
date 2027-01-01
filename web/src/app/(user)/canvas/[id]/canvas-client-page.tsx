@@ -17,7 +17,6 @@ import { submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow
 import type { WorkflowRef } from "@/lib/workflow-channel";
 import { channelProtocolForConfig, defaultConfig, resolveModelForCapability, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { canUseGlobalStorage, collectImageStorageKeys, deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, getImageBlob, getProxyUrl, loadStorageConfig, persistCanvasAnnotationImage, resolveImageUrl, uploadImage, uploadRemoteImageToServer, type UploadedImage } from "@/services/image-storage";
-import { uploadLocalStorageFile } from "@/services/api/storage";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
 import { downloadRemoteMedia, readVideoMeta, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
@@ -4300,11 +4299,7 @@ function InfiniteCanvasPage({ projectId, agentOnly }: { projectId: string; agent
                     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
                     const fileName = stringValue("fileName").split(/[\\/]/).pop() || "image.png";
                     const blob = new Blob([bytes], { type: stringValue("mimeType") });
-                    let image = await uploadImage(blob, { localOnly: true });
-                    const storageConfig = await loadStorageConfig();
-                    if (storageConfig.mode === "server_local" && canUseGlobalStorage(storageConfig)) {
-                        image = { ...image, ...await uploadLocalStorageFile(useUserStore.getState().token, blob) };
-                    }
+                    const image = await uploadImage(blob);
                     const position = getCanvasCenter();
                     appendImportedImageNode(image, fileName, position, stringValue("mimeType") === "image/gif" ? CanvasNodeType.Gif : CanvasNodeType.Image);
                     focusCanvasPosition(position);
@@ -6247,7 +6242,7 @@ async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
                         const sourceObjectUrl = URL.createObjectURL(sourceBlob);
                         try {
                             const rendered = await renderAnnotationLayers(sourceObjectUrl, document.source.width || node.metadata?.naturalWidth || 1, document.source.height || node.metadata?.naturalHeight || 1, composition.layers);
-                            const effective = await uploadImage(rendered.blob, { localOnly: true });
+                            const effective = await uploadImage(rendered.blob);
                             return { ...node, metadata: { ...node.metadata, ...imageMetadata(effective), annotationDocument: document, annotationStatus: "ready" as const, annotationError: undefined } };
                         } finally {
                             URL.revokeObjectURL(sourceObjectUrl);
@@ -6266,7 +6261,7 @@ async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
             if (node.type === CanvasNodeType.Draft && !node.metadata?.draft?.completed) return node;
             if (node.type === CanvasNodeType.Draft && (content || node.metadata?.storageKey)) {
                 if (node.metadata?.storageKey) return { ...node, metadata: { ...node.metadata, content: await resolveImageUrl(node.metadata.storageKey, content) } };
-                if (content?.startsWith("data:image/")) return { ...node, metadata: { ...node.metadata, ...imageMetadata(await uploadImage(content, { localOnly: true })) } };
+                if (content?.startsWith("data:image/")) return { ...node, metadata: { ...node.metadata, ...imageMetadata(await uploadImage(content)) } };
                 return node;
             }
             if (!isCanvasImageNodeType(node.type) || (!content && !node.metadata?.storageKey)) return node;
@@ -6277,7 +6272,7 @@ async function hydrateCanvasImages(nodes: CanvasNodeData[]) {
                     : { ...node, metadata: { ...node.metadata, annotationStatus: "error" as const, annotationError: "图片文件不可用，已阻止发送" } };
             }
             if (!content || !content.startsWith("data:image/")) return { ...node, metadata: { ...node.metadata, annotationStatus: undefined, annotationError: undefined } };
-            return { ...node, metadata: { ...node.metadata, ...imageMetadata(await uploadImage(content, { localOnly: true })) } };
+            return { ...node, metadata: { ...node.metadata, ...imageMetadata(await uploadImage(content)) } };
         }),
     );
 }

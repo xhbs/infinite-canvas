@@ -356,11 +356,16 @@ function withSystemMessage(config: AiConfig, messages: ChatCompletionMessage[]) 
     return systemPrompt ? [{ role: "system" as const, content: systemPrompt }, ...messages] : messages;
 }
 
+async function imageReferenceAddressOrDataUrl(image: ReferenceImage) {
+    assertCanvasImageAnnotationReady(image);
+    return taskReferenceAddress(image.storageKey, image.url, image.dataUrl) || imageToDataUrl(image);
+}
+
 async function createGrokImageEditBody(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams) {
     const body: Record<string, unknown> = {
         model: config.model,
         prompt: withPromptGuard(config, withSystemPrompt(config, prompt)),
-        images: await Promise.all(references.map(async (image) => ({ url: await imageToDataUrl(image) }))),
+        images: await Promise.all(references.map(async (image) => ({ url: await imageReferenceAddressOrDataUrl(image) }))),
     };
     if (params.n > 1) body.n = params.n;
     applyImageGenerationParams(body, config, params, "edit");
@@ -440,7 +445,7 @@ async function imageTranslationInput(config: AiConfig, prompt: string, reference
             quality: config.quality,
             count: params.n,
             outputFormat: params.outputFormat || "",
-            images: await Promise.all(references.map(async (ref) => ref.annotationStatus ? imageToDataUrl(ref) : taskReferenceAddress(ref.storageKey, ref.url, ref.dataUrl) || imageToDataUrl(ref))),
+            images: await Promise.all(references.map(imageReferenceAddressOrDataUrl)),
         },
     };
 }
@@ -550,13 +555,10 @@ async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, re
     if (references.length && isAgnesImageModel(config.model)) {
         const imageUrls = await Promise.all(
             references.map(async (ref) => {
-                if (ref.annotationStatus) return imageToDataUrl(ref);
+                const direct = taskReferenceAddress(ref.storageKey, ref.url, ref.dataUrl);
+                if (direct) return direct;
                 const resolvedUrl = await resolveImageUrl(ref.storageKey, "");
-                for (const url of [ref.dataUrl, ref.url, resolvedUrl]) {
-                    const publicUrl = taskReferenceAddress(ref.storageKey, url);
-                    if (publicUrl) return publicUrl;
-                }
-                return imageToDataUrl(ref);
+                return taskReferenceAddress(ref.storageKey, resolvedUrl) || imageToDataUrl(ref);
             }),
         );
         const body: Record<string, unknown> = {
@@ -575,7 +577,7 @@ async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, re
     if (references.length && isChengmengImageModel(config.model)) {
         if (references.length !== 1) throw new ImageRequestError("Chengmeng GPT Image 2 目前只支持一张参考图");
         const reference = references[0];
-        const imageUrl = reference.annotationStatus ? await imageToDataUrl(reference) : taskReferenceAddress(reference.storageKey, reference.url, reference.dataUrl) || await imageToDataUrl(reference);
+        const imageUrl = await imageReferenceAddressOrDataUrl(reference);
         const body = {
             model: config.model,
             prompt: withPromptGuard(config, withSystemPrompt(config, prompt)),
@@ -589,7 +591,7 @@ async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, re
         };
     }
     if (config.apiMode === "chat" && !isZhipuImageModel(config.model)) {
-        const inputImageDataUrls = references.length ? await Promise.all(references.map((image) => imageToDataUrl(image))) : [];
+        const inputImageDataUrls = references.length ? await Promise.all(references.map(imageReferenceAddressOrDataUrl)) : [];
         return {
             method: "POST",
             headers: jsonHeaders,
@@ -597,7 +599,7 @@ async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, re
         };
     }
     if (config.apiMode === "responses" && !isZhipuImageModel(config.model)) {
-        const inputImageDataUrls = references.length ? await Promise.all(references.map((image) => imageToDataUrl(image))) : [];
+        const inputImageDataUrls = references.length ? await Promise.all(references.map(imageReferenceAddressOrDataUrl)) : [];
         const body: Record<string, unknown> = {
             model: config.model,
             input: createResponsesInput(config, withSystemPrompt(config, prompt), inputImageDataUrls),
@@ -638,8 +640,14 @@ async function createCanvasImageTaskRequest(config: AiConfig, prompt: string, re
             formData.set("partial_images", String(params.streamPartialImages));
         }
         if (params.size) formData.set("size", params.size);
-        const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
-        files.forEach((file) => formData.append("image", file));
+        const values = await Promise.all(
+            references.map(async (image) => {
+                const address = taskReferenceAddress(image.storageKey, image.url, image.dataUrl);
+                if (address && (address.startsWith("/api/files/") || address.startsWith("server:"))) return address;
+                return dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) });
+            }),
+        );
+        values.forEach((value) => formData.append("image", value));
         return { method: "POST", headers: tokenHeaders, body: formData };
     }
     if (isAgnesImageModel(config.model)) {
@@ -723,7 +731,7 @@ export async function requestImageQuestion(config: AiConfig, messages: ChatCompl
 async function createGeminiImageBody(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams) {
     const image = geminiImageSettings(config.model, config.quality, config.size, params.size);
     const parts: Array<Record<string, unknown>> = [{ text: withPromptGuard(config, prompt) }];
-    const dataUrls = await Promise.all(references.map(imageToDataUrl));
+    const dataUrls = await Promise.all(references.map(imageReferenceAddressOrDataUrl));
     parts.push(...dataUrls.map(dataUrlToGeminiInlineData));
     const systemPrompt = (config.systemPrompts.image || config.systemPrompt).trim();
     return {
@@ -801,7 +809,10 @@ async function createGeminiTextBody(config: AiConfig, messages: ChatCompletionMe
         const parts: Array<Record<string, unknown>> = [];
         for (const part of typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content) {
             if (part.type === "text") parts.push({ text: part.text });
-            else parts.push(dataUrlToGeminiInlineData(await imageToDataUrl({ dataUrl: part.image_url.url, url: part.image_url.url })));
+            else {
+                const address = taskReferenceAddress(undefined, part.image_url.url);
+                parts.push(dataUrlToGeminiInlineData(address && (address.startsWith("/api/files/") || address.startsWith("server:")) ? address : await imageToDataUrl({ dataUrl: part.image_url.url, url: part.image_url.url })));
+            }
         }
         contents.push({ role: message.role === "assistant" ? "model" : "user", parts });
     }

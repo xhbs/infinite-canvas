@@ -38,6 +38,7 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchSystemAgentSkillFile } from "@/services/api/agent-skills";
+import { taskReferenceAddress } from "@/services/api/task-reference";
 import { imageToDataUrl } from "@/services/image-storage";
 import { assertCanvasImageAnnotationReady, assertCanvasImageAnnotationsReady } from "@/services/canvas-image-annotation-guard";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -477,6 +478,8 @@ export function CanvasAssistantPanel({
                 references.map(async (reference) => {
                     assertCanvasImageAnnotationReady(reference);
                     if (!reference.dataUrl) return reference;
+                    const address = taskReferenceAddress(reference.storageKey, reference.url, reference.dataUrl);
+                    if (address) return { ...reference, url: address, dataUrl: address };
                     return { ...reference, dataUrl: await imageToDataUrl(reference) };
                 }),
             );

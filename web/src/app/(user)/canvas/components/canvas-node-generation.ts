@@ -1,4 +1,5 @@
 import type { ChatCompletionMessage } from "@/services/api/image";
+import { taskReferenceAddress } from "@/services/api/task-reference";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import type { ReferenceImage } from "@/types/image";
@@ -220,6 +221,8 @@ export function buildNodeChatMessages(context: NodeGenerationContext): ChatCompl
 export async function hydrateNodeGenerationContext(context: NodeGenerationContext) {
     assertCanvasImageAnnotationsReady([...context.referenceImages, ...(context.firstFrame ? [context.firstFrame] : []), ...(context.lastFrame ? [context.lastFrame] : [])]);
     const hydrateImage = async (image: ReferenceImage) => {
+        const address = taskReferenceAddress(image.storageKey, image.url, image.dataUrl);
+        if (address) return { ...image, url: address, dataUrl: address };
         const url = image.url || (/^https?:\/\//i.test(image.dataUrl) ? image.dataUrl : undefined);
         return url ? { ...image, url } : { ...image, dataUrl: await imageToDataUrl(image) };
     };

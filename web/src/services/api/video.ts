@@ -135,7 +135,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 async function translatedVideoBody(config: AiConfig, prompt: string, references: Required<VideoReferenceInput>, options: VideoTaskCreateOptions) {
     const imageURL = async (image: ReferenceImage) => {
         assertCanvasImageAnnotationReady(image);
-        return image.annotationStatus ? imageToDataUrl(image) : taskReferenceAddress(image.storageKey, image.url, image.dataUrl) || imageToDataUrl(image);
+        return taskReferenceAddress(image.storageKey, image.url, image.dataUrl) || imageToDataUrl(image);
     };
     const mediaURL = async (media: ReferenceAudio) => taskReferenceAddress(media.storageKey, media.url) || translationMediaAddress(await resolveMediaUrl(media.storageKey, media.url));
     const input: TranslationInput = {
@@ -474,7 +474,7 @@ async function createCogVideoX3RequestBody(config: AiConfig, model: string, prom
     if (input.videoReferences.length || input.audioReferences.length) throw new VideoRequestError("CogVideoX-3 不支持参考视频或参考音频");
     const frames = [input.firstFrame, input.lastFrame].filter((frame): frame is ReferenceImage => Boolean(frame));
     const references = (frames.length ? frames : input.references).slice(0, 2);
-    const imageUrls = await Promise.all(references.map(imageToDataUrl));
+    const imageUrls = await Promise.all(references.map(imageToAgnesReference));
     return {
         model,
         prompt,
@@ -601,10 +601,8 @@ async function normalizeKIEKlingElementList(value: AiConfig["videoElementList"] 
 }
 
 async function elementReferenceToInputUrl(reference: VideoElementReference) {
-    if (!reference.annotationStatus) {
-        const address = taskReferenceAddress(reference.storageKey, reference.url, reference.dataUrl);
-        if (address) return address;
-    }
+    const address = taskReferenceAddress(reference.storageKey, reference.url, reference.dataUrl);
+    if (address) return address;
     if (reference.kind === "image") {
         return imageToDataUrl({ id: reference.id, dataUrl: reference.dataUrl || reference.url, url: reference.url, storageKey: reference.storageKey, annotationStatus: reference.annotationStatus });
     }
@@ -629,10 +627,8 @@ async function imageReferenceToFile(image: ReferenceImage) {
 
 async function imageReferenceToFormValue(image: ReferenceImage, options: VideoTaskCreateOptions) {
     options.signal?.throwIfAborted();
-    if (!image.annotationStatus) {
-        const address = taskReferenceAddress(image.storageKey, image.url, image.dataUrl);
-        if (address) return address;
-    }
+    const address = taskReferenceAddress(image.storageKey, image.url, image.dataUrl);
+    if (address) return address;
     return imageReferenceToFile(image);
 }
 
@@ -651,7 +647,6 @@ async function mediaReferenceToFormValue(media: ReferenceVideo | ReferenceAudio)
 }
 
 async function imageToAgnesReference(image: ReferenceImage) {
-    if (image.annotationStatus) return imageToDataUrl(image);
     return taskReferenceAddress(image.storageKey, image.url, image.dataUrl) || imageToDataUrl(image);
 }
 
@@ -736,11 +731,15 @@ async function createGeminiVeoRequestBody(config: AiConfig, model: string, promp
     if ((input.lastFrame || input.references.length) && !isGeminiVeo31Model(model)) throw new VideoRequestError("当前 Veo 模型不支持尾帧或普通参考图");
     if (input.references.length > 3) throw new VideoRequestError("Veo 3.1 参考图最多 3 张");
 
+    const geminiImageValue = async (image: ReferenceImage) => {
+        const address = taskReferenceAddress(image.storageKey, image.url, image.dataUrl);
+        return address && (address.startsWith("/api/files/") || address.startsWith("server:")) ? address : imageToDataUrl(image);
+    };
     const instance: Record<string, unknown> = { prompt };
-    if (input.firstFrame) instance.image = dataUrlToGeminiInlineData(await imageToDataUrl(input.firstFrame));
-    if (input.lastFrame) instance.lastFrame = dataUrlToGeminiInlineData(await imageToDataUrl(input.lastFrame));
+    if (input.firstFrame) instance.image = dataUrlToGeminiInlineData(await geminiImageValue(input.firstFrame));
+    if (input.lastFrame) instance.lastFrame = dataUrlToGeminiInlineData(await geminiImageValue(input.lastFrame));
     if (input.references.length) {
-        const images = await Promise.all(input.references.map(imageToDataUrl));
+        const images = await Promise.all(input.references.map(geminiImageValue));
         instance.referenceImages = images.map((image) => ({ image: dataUrlToGeminiInlineData(image), referenceType: "asset" }));
     }
     const resolution = normalizeGeminiVideoResolution(config.vquality);

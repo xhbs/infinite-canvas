@@ -380,9 +380,11 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     } else {
         blob = url;
     }
+    const isLoggedIn = Boolean(options.token || useUserStore.getState().token || useUserStore.getState().user);
     if (!options.localOnly) {
         const serverUpload = await maybeUploadImageToServer(blob, options.token);
         if (serverUpload) return serverUpload;
+        if (isLoggedIn) throw new Error("服务端存储未启用，无法上传图片");
     }
     const storageKey = `image:${nanoid()}`;
     await store.setItem(storageKey, blob);
@@ -393,25 +395,14 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
 }
 
 export async function persistCanvasAnnotationImage(blob: Blob, ownerToken: string | null) {
-    const local = await uploadImage(blob, { localOnly: true });
-    if (!ownerToken) return { image: local, syncError: null as string | null };
-    if (useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
-    try {
-        const remote = await maybeUploadImageToServer(blob, ownerToken);
-        if (!remote?.storageKey.startsWith("server:")) return { image: local, syncError: "账号图片存储未启用" as string | null };
-        if (useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
-        await store.setItem(remote.storageKey, blob);
-        const url = URL.createObjectURL(blob);
-        objectUrls.set(remote.storageKey, url);
-        const localUrl = objectUrls.get(local.storageKey);
-        if (localUrl) URL.revokeObjectURL(localUrl);
-        objectUrls.delete(local.storageKey);
-        await store.removeItem(local.storageKey);
-        return { image: { ...remote, url }, syncError: null as string | null };
-    } catch (error) {
-        if (useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
-        return { image: local, syncError: error instanceof Error ? error.message : "账号图片同步失败" };
+    if (!ownerToken && !useUserStore.getState().user) {
+        return { image: await uploadImage(blob, { localOnly: true }), syncError: null as string | null };
     }
+    if (ownerToken !== null && useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
+    const remote = await maybeUploadImageToServer(blob, ownerToken ?? undefined);
+    if (!remote?.storageKey.startsWith("server:")) throw new Error("服务端图片存储未启用，标注图片保存失败");
+    if (ownerToken !== null && useUserStore.getState().token !== ownerToken) throw new Error("登录状态已变化");
+    return { image: remote, syncError: null as string | null };
 }
 
 export async function uploadRemoteImageToServer(url: string, filename: string): Promise<UploadedImage> {
@@ -440,9 +431,18 @@ export async function uploadRemoteImageToServer(url: string, filename: string): 
     const uploadResponse = await fetch("/api/v1/files", { method: "POST", headers: authHeaders(token), body: formData });
     const payload = (await uploadResponse.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
     if (!uploadResponse.ok || payload?.code !== 0 || !payload.data) throw new Error(payload?.msg || "服务端图片上传失败");
-    const meta = await readImageMeta(payload.data.url);
+    const meta = payload.data.width && payload.data.height ? { width: payload.data.width, height: payload.data.height } : await readBlobImageMeta(blob);
     if (payload.data.storageKey?.startsWith("server:")) serverUrls.set(payload.data.storageKey.slice("server:".length), payload.data.url);
     return { ...payload.data, width: payload.data.width || meta.width, height: payload.data.height || meta.height, mimeType: payload.data.mimeType || blob.type || "image/png", bytes: payload.data.bytes || blob.size };
+}
+
+async function readBlobImageMeta(blob: Blob) {
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+        return await readImageMeta(objectUrl);
+    } finally {
+        URL.revokeObjectURL(objectUrl);
+    }
 }
 
 export function clearStorageConfigCache() {
@@ -500,7 +500,8 @@ async function resolveLocalImageUrl(storageKey: string) {
 }
 
 async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Promise<UploadedImage | null> {
-    const config = await loadStorageConfig().catch(() => null);
+    const isLoggedIn = Boolean(tokenOverride || useUserStore.getState().token || useUserStore.getState().user);
+    const config = isLoggedIn ? await loadStorageConfig() : await loadStorageConfig().catch(() => null);
     if (tokenOverride !== undefined && useUserStore.getState().token !== tokenOverride) {
         throw new Error("登录状态已变化");
     }
@@ -531,10 +532,10 @@ async function maybeUploadImageToServer(blob: Blob, tokenOverride?: string): Pro
     const response = await fetch("/api/v1/files", { method: "POST", headers: authHeaders(token), body: formData });
     const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string; data?: UploadedImage } | null;
     if (!response.ok || payload?.code !== 0 || !payload.data) {
-        if (!canUseGlobalProvider) return null;
+        if (!canUseGlobalProvider && !isLoggedIn) return null;
         throw new Error(payload?.msg || "服务端图片上传失败");
     }
-    const meta = await readImageMeta(payload.data.url);
+    const meta = payload.data.width && payload.data.height ? { width: payload.data.width, height: payload.data.height } : await readBlobImageMeta(blob);
     if (payload.data.storageKey?.startsWith("server:")) serverUrls.set(payload.data.storageKey.slice("server:".length), payload.data.url);
     return { ...payload.data, width: payload.data.width || meta.width, height: payload.data.height || meta.height, mimeType: payload.data.mimeType || blob.type || "image/png", bytes: payload.data.bytes || blob.size };
 }

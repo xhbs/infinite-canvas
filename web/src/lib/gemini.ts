@@ -15,6 +15,9 @@ export function isGeminiTtsModel(model: string) {
 }
 
 export function dataUrlToGeminiInlineData(dataUrl: string) {
+    if (dataUrl.startsWith("/api/files/") || dataUrl.startsWith("server:")) {
+        return { inlineData: { mimeType: "image/png", data: dataUrl } };
+    }
     const match = dataUrl.match(/^data:([^;,]+);base64,([\s\S]+)$/);
     if (!match) throw new Error("Gemini 素材必须是 Base64 图片数据");
     return { inlineData: { mimeType: match[1], data: match[2] } };

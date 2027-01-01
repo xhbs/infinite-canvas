@@ -380,6 +380,25 @@ func uploadRunningHubReference(ctx context.Context, root, apiKey, raw string, ca
 }
 
 func readWorkflowMedia(ctx context.Context, raw string, dataURLLimit int) ([]byte, string, error) {
+	if id := privateReferenceID(strings.TrimSpace(raw)); id != "" {
+		file, err := DownloadStorageObject(ctx, id, "")
+		if err != nil {
+			return nil, "", errors.New("参考素材不存在或无权读取，请检查当前账号")
+		}
+		defer file.Stream.Close()
+		limit := int64(64 << 20)
+		if dataURLLimit > 0 && int64(dataURLLimit) < limit {
+			limit = int64(dataURLLimit)
+		}
+		if file.ContentLength > limit {
+			return nil, "", errors.New("参考素材超过 64MB")
+		}
+		data, err := io.ReadAll(io.LimitReader(file.Stream, limit+1))
+		if err != nil || len(data) == 0 || int64(len(data)) > limit {
+			return nil, "", errors.New("参考素材读取失败或超过 64MB")
+		}
+		return data, strings.Split(file.Object.MimeType, ";")[0], nil
+	}
 	if strings.HasPrefix(raw, "data:") {
 		comma := strings.IndexByte(raw, ',')
 		if comma < 0 {

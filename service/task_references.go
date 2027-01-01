@@ -36,18 +36,26 @@ type TaskReferences struct {
 }
 
 func PrepareTaskReferences(ctx context.Context, kind, taskID, modelName string, body []byte, contentType string) ([]byte, string, *TaskReferences, error) {
+	if kind == "chat" && !bytes.Contains(body, []byte("/api/files/")) && !bytes.Contains(body, []byte("server:")) {
+		return body, contentType, &TaskReferences{}, nil
+	}
 	user, ok := UserFromContext(ctx)
 	if !ok || user.ID == "" || user.Role == model.UserRoleGuest {
 		return nil, "", nil, errors.New("请先登录")
 	}
-	cfg, err := loadDeliveryConfig(user.ID)
-	if err != nil {
-		return nil, "", nil, errors.New("读取账号的参考素材配置失败")
+	var upyunCfg UpyunConfig
+	if kind != "chat" {
+		cfg, err := loadDeliveryConfig(user.ID)
+		if err != nil {
+			return nil, "", nil, errors.New("读取账号的参考素材配置失败")
+		}
+		upyunCfg = cfg.Upyun
 	}
-	refs := &TaskReferences{ctx: ctx, userID: user.ID, kind: kind, TaskID: taskID, config: cfg.Upyun,
+	refs := &TaskReferences{ctx: ctx, userID: user.ID, kind: kind, TaskID: taskID, config: upyunCfg,
 		chengmeng: strings.EqualFold(modelName, "gpt-image-2-chengmeng"), inlineFiles: strings.HasSuffix(strings.ToLower(modelName), "-aicost")}
+	var err error
 	if strings.HasPrefix(contentType, "multipart/form-data") {
-		if kind == "video" || refs.chengmeng {
+		if kind == "video" || kind == "image" || refs.chengmeng {
 			body, contentType, err = refs.multipart(body, contentType)
 		}
 	} else {
@@ -155,9 +163,31 @@ func (refs *TaskReferences) rewrite(value any, media bool) (any, error) {
 			node[i] = next
 		}
 	case map[string]any:
+		if inline, ok := node["inlineData"].(map[string]any); ok {
+			if rawData, ok := inline["data"].(string); ok {
+				if id := privateReferenceID(strings.TrimSpace(rawData)); id != "" {
+					data, mediaType, err := refs.readPrivateBytes(id)
+					if err != nil {
+						return nil, err
+					}
+					inline["mimeType"] = mediaType
+					inline["data"] = base64.StdEncoding.EncodeToString(data)
+				}
+			}
+		}
+		if rawData, ok := node["bytesBase64Encoded"].(string); ok {
+			if id := privateReferenceID(strings.TrimSpace(rawData)); id != "" {
+				data, mediaType, err := refs.readPrivateBytes(id)
+				if err != nil {
+					return nil, err
+				}
+				node["mimeType"] = mediaType
+				node["bytesBase64Encoded"] = base64.StdEncoding.EncodeToString(data)
+			}
+		}
 		for key, item := range node {
 			isMedia := referenceMediaField(key) || media && key == "url"
-			if !isMedia && !oneOf(key, "_parameterTranslation", "variables", "content", "extra_body", "element_list") {
+			if !isMedia && !oneOf(key, "_parameterTranslation", "variables", "content", "contents", "parts", "messages", "input", "instances", "referenceImages", "extra_body", "element_list") {
 				continue
 			}
 			next, err := refs.rewrite(item, isMedia)
@@ -181,6 +211,27 @@ func referenceLimit(mediaType string) int64 {
 	return 50 << 20
 }
 
+func (refs *TaskReferences) readPrivateBytes(id string) ([]byte, string, error) {
+	file, err := DownloadStorageObject(refs.ctx, id, "")
+	if err != nil {
+		return nil, "", errors.New("参考素材不存在或无权读取，请检查当前账号")
+	}
+	defer file.Stream.Close()
+	mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(file.Object.MimeType, ";", 2)[0]))
+	if !isReferenceMedia(mediaType) {
+		return nil, "", errors.New("参考素材必须是图片、视频或音频")
+	}
+	limit := referenceLimit(mediaType)
+	if file.ContentLength > limit {
+		return nil, "", fmt.Errorf("参考素材超过 %d MB", limit>>20)
+	}
+	data, err := io.ReadAll(io.LimitReader(file.Stream, limit+1))
+	if err != nil || len(data) == 0 || int64(len(data)) > limit {
+		return nil, "", fmt.Errorf("参考素材读取失败或超过 %d MB", limit>>20)
+	}
+	return data, mediaType, nil
+}
+
 func (refs *TaskReferences) media(reader io.Reader, size int64, mediaType string) (string, error) {
 	mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(mediaType, ";", 2)[0]))
 	if !isReferenceMedia(mediaType) {
@@ -190,7 +241,7 @@ func (refs *TaskReferences) media(reader io.Reader, size int64, mediaType string
 	if size > limit {
 		return "", fmt.Errorf("参考素材超过 %d MB", limit>>20)
 	}
-	if refs.config.Enabled && size > 0 {
+	if refs.kind != "chat" && refs.config.Enabled && size > 0 {
 		return refs.upload(reader, size, mediaType)
 	}
 	if refs.chengmeng && !refs.config.Enabled {
@@ -200,7 +251,7 @@ func (refs *TaskReferences) media(reader io.Reader, size int64, mediaType string
 	if err != nil || len(data) == 0 || int64(len(data)) > limit {
 		return "", fmt.Errorf("参考素材读取失败或超过 %d MB", limit>>20)
 	}
-	if refs.config.Enabled {
+	if refs.kind != "chat" && refs.config.Enabled {
 		return refs.upload(bytes.NewReader(data), int64(len(data)), mediaType)
 	}
 	return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
@@ -301,7 +352,7 @@ func (refs *TaskReferences) multipart(body []byte, contentType string) ([]byte, 
 		}
 		isFile := part.FileName() != ""
 		media := referenceMediaField(key)
-		if !refs.chengmeng && ((!media && key != "element_list") || isFile && !refs.config.Enabled && !refs.inlineFiles) {
+		if !refs.chengmeng && ((!media && key != "element_list") || (isFile && (refs.kind == "image" || (!refs.config.Enabled && !refs.inlineFiles)))) {
 			dest, err := writer.CreatePart(part.Header)
 			if err != nil {
 				return nil, "", err
@@ -339,7 +390,7 @@ func (refs *TaskReferences) multipart(body []byte, contentType string) ([]byte, 
 						value = string(data)
 					}
 				} else if media {
-					if id := privateReferenceID(value); id != "" && !refs.config.Enabled && !refs.inlineFiles && !refs.chengmeng {
+					if id := privateReferenceID(value); id != "" && ((refs.kind == "image" && !refs.chengmeng) || (!refs.config.Enabled && !refs.inlineFiles && !refs.chengmeng)) {
 						if err = refs.writePrivateFile(writer, key, id); err != nil {
 							return nil, "", err
 						}
