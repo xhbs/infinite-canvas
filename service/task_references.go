@@ -68,6 +68,10 @@ func PrepareTaskReferences(ctx context.Context, kind, taskID, modelName string, 
 	return body, contentType, refs, nil
 }
 
+func (refs *TaskReferences) usePublicURL() bool {
+	return !refs.config.Enabled && refs.kind != "chat" && canSignPublicFileURL()
+}
+
 // 在任务入库或提交失败后解除上传保护。回收器会跳过仍在执行的任务。
 func (refs *TaskReferences) Finish() {
 	if len(refs.keys) == 0 {
@@ -298,6 +302,23 @@ func (refs *TaskReferences) address(raw string) (string, error) {
 		return refs.media(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)), 0, strings.TrimSuffix(header[5:], ";base64"))
 	}
 	if id := privateReferenceID(value); id != "" {
+		if refs.usePublicURL() {
+			object, err := StorageObjectInfo(refs.ctx, id)
+			if err != nil {
+				return "", errors.New("参考素材不存在或无权读取，请检查当前账号")
+			}
+			mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(object.MimeType, ";", 2)[0]))
+			if !isReferenceMedia(mediaType) {
+				return "", errors.New("参考素材必须是图片、视频或音频")
+			}
+			limit := referenceLimit(mediaType)
+			if object.Bytes > limit {
+				return "", fmt.Errorf("参考素材超过 %d MB", limit>>20)
+			}
+			if signed := SignPublicFileURL(object.ID, mediaType, publicReferenceURLTTL); signed != "" {
+				return signed, nil
+			}
+		}
 		file, err := DownloadStorageObject(refs.ctx, id, "")
 		if err != nil {
 			return "", errors.New("参考素材不存在或无权读取，请检查当前账号")
@@ -390,7 +411,7 @@ func (refs *TaskReferences) multipart(body []byte, contentType string) ([]byte, 
 						value = string(data)
 					}
 				} else if media {
-					if id := privateReferenceID(value); id != "" && ((refs.kind == "image" && !refs.chengmeng) || (!refs.config.Enabled && !refs.inlineFiles && !refs.chengmeng)) {
+					if id := privateReferenceID(value); id != "" && ((refs.kind == "image" && !refs.chengmeng) || (!refs.config.Enabled && !refs.usePublicURL() && !refs.inlineFiles && !refs.chengmeng)) {
 						if err = refs.writePrivateFile(writer, key, id); err != nil {
 							return nil, "", err
 						}

@@ -555,6 +555,10 @@ func DownloadStorageObject(ctx context.Context, id string, rangeHeader string) (
 	if !canAccessStorageObject(ctx, object) {
 		return DownloadedStorageObject{}, gorm.ErrRecordNotFound
 	}
+	return downloadStorageObjectByRecord(object, rangeHeader)
+}
+
+func downloadStorageObjectByRecord(object model.StorageObject, rangeHeader string) (DownloadedStorageObject, error) {
 	if object.ProviderID == model.StorageProviderIDLocal {
 		return downloadLocalStorageObject(object)
 	}

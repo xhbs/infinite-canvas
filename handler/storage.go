@@ -203,13 +203,42 @@ func FileContent(w http.ResponseWriter, r *http.Request, id string) {
 		FailError(w, err)
 		return
 	}
+	serveStorageDownload(w, r, download, download.Object.ObjectKey, "private, max-age=86400, immutable")
+}
+
+// PublicFileContent 通过临时签名公网链接读取参考素材内容，供外部 AI 上游直接拉取。
+func PublicFileContent(w http.ResponseWriter, r *http.Request, id, name string) {
+	download, err := service.DownloadSignedStorageObject(
+		r.Context(),
+		id,
+		name,
+		r.URL.Query().Get("exp"),
+		r.URL.Query().Get("sig"),
+		r.Header.Get("Range"),
+	)
+	if errors.Is(err, service.ErrInvalidPublicFileSignature) {
+		FailWithStatus(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithStatus(w, http.StatusNotFound, "文件不存在")
+		return
+	}
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	serveStorageDownload(w, r, download, name, "private, max-age=3600")
+}
+
+func serveStorageDownload(w http.ResponseWriter, r *http.Request, download service.DownloadedStorageObject, name, cacheControl string) {
 	defer download.Stream.Close()
 	w.Header().Set("Content-Type", download.Object.MimeType)
-	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	if download.LocalFile != nil {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
-		http.ServeContent(w, r, download.Object.ObjectKey, download.ModTime, download.LocalFile)
+		http.ServeContent(w, r, name, download.ModTime, download.LocalFile)
 		return
 	}
 	if download.AcceptRanges {
@@ -223,6 +252,9 @@ func FileContent(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if download.StatusCode != 0 {
 		w.WriteHeader(download.StatusCode)
+	}
+	if r.Method == http.MethodHead {
+		return
 	}
 	_, _ = io.Copy(w, download.Stream)
 }

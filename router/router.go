@@ -31,6 +31,12 @@ func New() *gin.Engine {
 	api.GET("/files/:id/content", middleware.CanvasAuth, func(c *gin.Context) {
 		handler.FileContent(c.Writer, c.Request, c.Param("id"))
 	})
+	api.GET("/files/:id/public/:name", func(c *gin.Context) {
+		handler.PublicFileContent(c.Writer, c.Request, c.Param("id"), c.Param("name"))
+	})
+	api.HEAD("/files/:id/public/:name", func(c *gin.Context) {
+		handler.PublicFileContent(c.Writer, c.Request, c.Param("id"), c.Param("name"))
+	})
 	api.POST("/ai/autodl/workflows", middleware.UserAuth, gin.WrapF(handler.AutoDLWorkflows))
 	anonymousFiles := api.Group("/anonymous/files", middleware.AnonymousStorage)
 	anonymousFiles.POST("/session", func(c *gin.Context) { c.Status(http.StatusNoContent) })

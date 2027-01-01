@@ -181,3 +181,29 @@ test("cleanup protects both database references and unsaved edits", async () => 
     api.list = async () => { throw new Error("断网"); };
     await expect(canvasProjectsForCleanup()).rejects.toThrow("断网");
 });
+
+test("concurrent reloadProject does not make loadProjects drop a newly created MCP project", async () => {
+    let finishList;
+    api.list = () => new Promise((resolve) => { finishList = resolve; });
+    remote = [
+        { ...fixture(), updatedAt: "v1", nodes: [{ id: "updated-node" }] },
+        { ...fixture(), id: "mcp-new", title: "MCP 新画布", updatedAt: "v1" },
+    ];
+    const listSnapshot = copy(remote);
+    const loadingList = state().loadProjects(token);
+    await state().reloadProject("canvas", true);
+    expect(state().openProject("canvas").nodes).toEqual([{ id: "updated-node" }]);
+    finishList(listSnapshot);
+    await loadingList;
+    expect(state().projects.map(({ id }) => id)).toContain("mcp-new");
+    expect(state().openProject("mcp-new").title).toBe("MCP 新画布");
+});
+
+test("viewport-only save avoids 409 conflict lock and keeps local viewport while syncing MCP nodes", async () => {
+    state().updateProject("canvas", { viewport: { x: 120, y: -40, k: 1.2 } });
+    remote[0] = { ...fixture(), updatedAt: "mcp-v2", nodes: [{ id: "mcp-node" }] };
+    await saveCanvasProjectsNow(token);
+    expect(state().saveStatus.canvas).toBeUndefined();
+    expect(state().openProject("canvas").nodes).toEqual([{ id: "mcp-node" }]);
+    expect(state().openProject("canvas").viewport).toEqual({ x: 120, y: -40, k: 1.2 });
+});

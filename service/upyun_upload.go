@@ -35,7 +35,19 @@ type UpyunReferenceObject struct {
 	ObjectKey string `json:"objectKey"`
 }
 
-var upyunBucketPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var (
+	upyunBucketPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	upyunTransport     = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	upyunUploadClient = &http.Client{Transport: upyunTransport, Timeout: 2 * time.Minute}
+	upyunDeleteClient = &http.Client{Transport: upyunTransport, Timeout: 30 * time.Second}
+)
 
 // UploadUpyunReference sends the file from the local canvas server to Upyun
 // using the operator REST API credentials supplied for this one request.
@@ -85,8 +97,7 @@ func UploadUpyunReference(ctx context.Context, input UpyunReferenceUploadInput) 
 	request.Header.Set("Date", date)
 	request.Header.Set("Authorization", authorization)
 	request.Header.Set("Content-Type", input.MimeType)
-	client := &http.Client{Timeout: 2 * time.Minute}
-	response, err := client.Do(request)
+	response, err := upyunUploadClient.Do(request)
 	if err != nil {
 		return UpyunReferenceObject{}, errors.New("连接又拍云失败，请检查网络和操作员权限")
 	}
@@ -124,7 +135,7 @@ func DeleteUpyunReference(ctx context.Context, operator, password, bucket, objec
 	}
 	request.Header.Set("Date", date)
 	request.Header.Set("Authorization", upyunAuthorization(operator, password, http.MethodDelete, uri, date))
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	response, err := upyunDeleteClient.Do(request)
 	if err != nil {
 		return errors.New("连接又拍云失败，参考素材稍后可重试清理")
 	}

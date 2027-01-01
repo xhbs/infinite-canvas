@@ -8,8 +8,10 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +149,119 @@ func TestPrepareTaskReferencesServerMedia(t *testing.T) {
 		}
 		if mimeType != "image/png" || !bytes.Equal(data, pngBytes) {
 			t.Fatalf("unexpected workflow media: mime=%s bytes=%q", mimeType, string(data))
+		}
+	})
+
+	t.Run("signed public URLs are emitted for video and chengmeng when HTTPS CANVAS_WEB_URL is set", func(t *testing.T) {
+		prevWebURL, prevSecret := config.Cfg.CanvasWebURL, config.Cfg.JWTSecret
+		config.Cfg.CanvasWebURL = "https://canvas.example.com"
+		config.Cfg.JWTSecret = "test-signing-secret"
+		t.Cleanup(func() {
+			config.Cfg.CanvasWebURL = prevWebURL
+			config.Cfg.JWTSecret = prevSecret
+		})
+
+		// Video JSON reference should become a signed public HTTPS URL without Upyun.
+		rawVideo := []byte(`{"model":"doubao-seedance-2-0-260128-aicost","image_url":"` + filePath + `"}`)
+		videoBody, _, refs, err := PrepareTaskReferences(owner, "video", "task-v1", "doubao-seedance-2-0-260128-aicost", rawVideo, "application/json")
+		if err != nil {
+			t.Fatalf("PrepareTaskReferences video JSON error: %v", err)
+		}
+		defer refs.Finish()
+		var parsedVideo struct {
+			ImageURL string `json:"image_url"`
+		}
+		if err := json.Unmarshal(videoBody, &parsedVideo); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(parsedVideo.ImageURL, "https://canvas.example.com/api/files/"+uploaded.ID+"/public/ref.png?") {
+			t.Fatalf("unexpected signed video image_url: %s", parsedVideo.ImageURL)
+		}
+
+		// Verify signature validation and signed download.
+		parsedURL, err := url.Parse(parsedVideo.ImageURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exp := parsedURL.Query().Get("exp")
+		sig := parsedURL.Query().Get("sig")
+		name := path.Base(parsedURL.Path)
+		if !VerifyPublicFileSignature(uploaded.ID, name, exp, sig, time.Now()) {
+			t.Fatalf("expected valid signature for %s", parsedVideo.ImageURL)
+		}
+		if VerifyPublicFileSignature(uploaded.ID, name, exp, sig+"x", time.Now()) {
+			t.Fatalf("expected tampered signature to fail")
+		}
+		if VerifyPublicFileSignature(uploaded.ID, "other.png", exp, sig, time.Now()) {
+			t.Fatalf("expected tampered filename to fail")
+		}
+		if VerifyPublicFileSignature(uploaded.ID, name, exp, sig, time.Now().Add(3*time.Hour)) {
+			t.Fatalf("expected expired signature to fail")
+		}
+		dl, err := DownloadSignedStorageObject(context.Background(), uploaded.ID, name, exp, sig, "")
+		if err != nil {
+			t.Fatalf("DownloadSignedStorageObject failed: %v", err)
+		}
+		gotBytes, _ := io.ReadAll(dl.Stream)
+		_ = dl.Stream.Close()
+		if !bytes.Equal(gotBytes, pngBytes) {
+			t.Fatalf("signed download bytes mismatch: %q", string(gotBytes))
+		}
+		if _, err := DownloadSignedStorageObject(context.Background(), uploaded.ID, name, exp, "bad-sig", ""); err != ErrInvalidPublicFileSignature {
+			t.Fatalf("expected ErrInvalidPublicFileSignature, got %v", err)
+		}
+
+		// Video multipart (-aicost and regular) should emit signed URL text field.
+		var vbuf bytes.Buffer
+		vw := multipart.NewWriter(&vbuf)
+		_ = vw.WriteField("model", "doubao-seedance-2-0-260128-aicost")
+		_ = vw.WriteField("input_reference", filePath)
+		_ = vw.Close()
+		mpBody, mpCT, mpRefs, err := PrepareTaskReferences(owner, "video", "task-v2", "doubao-seedance-2-0-260128-aicost", vbuf.Bytes(), vw.FormDataContentType())
+		if err != nil {
+			t.Fatalf("PrepareTaskReferences video multipart error: %v", err)
+		}
+		defer mpRefs.Finish()
+		_, mpParams, err := mime.ParseMediaType(mpCT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mr := multipart.NewReader(bytes.NewReader(mpBody), mpParams["boundary"])
+		foundSigned := false
+		for {
+			part, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if part.FormName() == "input_reference" {
+				val, _ := io.ReadAll(part)
+				if strings.HasPrefix(string(val), "https://canvas.example.com/api/files/"+uploaded.ID+"/public/ref.png?") {
+					foundSigned = true
+				}
+			}
+		}
+		if !foundSigned {
+			t.Fatalf("expected signed public URL in video multipart input_reference")
+		}
+
+		// Chat must still inline data URL rather than emitting signed public URL.
+		rawChat := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"` + filePath + `"}}]}]}`)
+		chatBody, _, chatRefs, err := PrepareTaskReferences(owner, "chat", "", "gpt-4o", rawChat, "application/json")
+		if err != nil {
+			t.Fatalf("PrepareTaskReferences chat error: %v", err)
+		}
+		defer chatRefs.Finish()
+		if !strings.Contains(string(chatBody), "data:image/png;base64,"+wantBase64) {
+			t.Fatalf("expected chat to keep inline base64 data URL, got: %s", string(chatBody))
+		}
+
+		// Private/non-HTTPS CANVAS_WEB_URL must never produce signed public URLs.
+		config.Cfg.CanvasWebURL = "http://localhost:3000"
+		if got := SignPublicFileURL(uploaded.ID, "image/png", time.Hour); got != "" {
+			t.Fatalf("expected empty URL for localhost, got %s", got)
 		}
 	})
 }

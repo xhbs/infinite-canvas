@@ -58,15 +58,19 @@ type CanvasStore = {
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
+const VIEW_ONLY_KEYS = new Set<string>(["viewport", "sidePanel", "agentPanel"]);
 const versions = new Map<string, string>();
 const pendingSaves = new Map<string, CanvasProject>();
+const pendingContentDirty = new Set<string>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const savingProjects = new Map<string, Promise<void>>();
 const commitQueues = new Map<string, Promise<void>>();
 const deletingProjects = new Set<string>();
+const reloadedAt = new Map<string, number>();
 let loading: Promise<void> | null = null;
 let generation = 0;
-let writeSequence = 0;
+let localWriteSequence = 0;
+let reloadSequence = 0;
 
 function ownsCanvas(token: string) {
     const session = useUserStore.getState();
@@ -114,6 +118,18 @@ function cancelSave(id: string) {
     clearTimeout(saveTimers.get(id));
     saveTimers.delete(id);
     pendingSaves.delete(id);
+    pendingContentDirty.delete(id);
+}
+function hasViewOnlyPendingSave(id: string) {
+    return pendingSaves.has(id) && !pendingContentDirty.has(id) && !savingProjects.has(id) && !commitQueues.has(id) && !deletingProjects.has(id);
+}
+function mergeViewState(remote: CanvasProject, local: CanvasProject): CanvasProject {
+    return {
+        ...remote,
+        viewport: local.viewport,
+        sidePanel: local.sidePanel,
+        agentPanel: local.agentPanel,
+    };
 }
 function busy(id: string) {
     return pendingSaves.has(id) || savingProjects.has(id) || deletingProjects.has(id) || commitQueues.has(id);
@@ -148,19 +164,57 @@ export async function flushProjectSave(id: string): Promise<void> {
     if (status?.state === "conflict") throw new Error(status.message);
     const project = pendingSaves.get(id);
     if (!project) return;
+    const hadContentDirty = pendingContentDirty.has(id);
     pendingSaves.delete(id);
+    pendingContentDirty.delete(id);
     setStatus(id, { state: "saving" });
     const saving = (async () => {
         try {
             const saved = await saveCanvasProject(token, project, versions.get(id) || "");
             if (!active(token, epoch)) return;
             versions.set(id, saved.updatedAt);
-            writeSequence++;
+            localWriteSequence++;
             useCanvasStore.setState((state) => ({ projects: state.projects.map((item) => item.id === id ? { ...item, createdAt: saved.createdAt, updatedAt: saved.updatedAt } : item) }));
             setStatus(id, { state: pendingSaves.has(id) ? "saving" : "saved" });
         } catch (error) {
             if (active(token, epoch)) {
+                // 纯视口/面板保存撞上远端（如 MCP）更新时，自动拉取最新画布内容并保留本机视口，避免误锁 409 冲突。
+                if (error instanceof ApiError && error.status === 409 && !hadContentDirty && !pendingContentDirty.has(id)) {
+                    try {
+                        const latest = await getCanvasProject(token, id);
+                        if (!active(token, epoch)) return;
+                        const current = useCanvasStore.getState().openProject(id) || project;
+                        const merged = mergeViewState(latest, current);
+                        versions.set(id, latest.updatedAt);
+                        reloadedAt.set(id, ++reloadSequence);
+                        const saveStatus = { ...useCanvasStore.getState().saveStatus };
+                        delete saveStatus[id];
+                        useCanvasStore.setState((state) => ({
+                            projects: state.projects.map((item) => item.id === id ? merged : item),
+                            saveStatus,
+                        }));
+                        publishProject(id, merged);
+                        const queued = pendingSaves.get(id);
+                        if (queued) pendingSaves.set(id, mergeViewState(latest, queued));
+                        return;
+                    } catch (reloadError) {
+                        if (reloadError instanceof ApiError && reloadError.status === 404 && active(token, epoch)) {
+                            versions.delete(id);
+                            reloadedAt.set(id, ++reloadSequence);
+                            cancelSave(id);
+                            const saveStatus = { ...useCanvasStore.getState().saveStatus };
+                            delete saveStatus[id];
+                            useCanvasStore.setState((state) => ({
+                                projects: state.projects.filter((item) => item.id !== id),
+                                saveStatus,
+                            }));
+                            publishProject(id, null);
+                            return;
+                        }
+                    }
+                }
                 if (!pendingSaves.has(id)) pendingSaves.set(id, project);
+                if (hadContentDirty) pendingContentDirty.add(id);
                 recordSaveError(id, error);
             }
             throw error;
@@ -199,10 +253,12 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         generation++;
         for (const id of saveTimers.keys()) cancelSave(id);
         pendingSaves.clear();
+        pendingContentDirty.clear();
         savingProjects.clear();
         commitQueues.clear();
         deletingProjects.clear();
         versions.clear();
+        reloadedAt.clear();
         loading = null;
         set({ hydrated: false, ownerToken: "", ownerId: "", loadError: "", projects: [], saveStatus: {} });
     },
@@ -216,35 +272,57 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         }
         if (loading) return loading;
         const epoch = generation;
-        const readSequence = writeSequence;
+        const readSequence = localWriteSequence;
+        const startReloadSeq = reloadSequence;
         const request = (async () => {
             try {
                 const remote = await listCanvasProjects(token);
-                if (!active(token, epoch) || writeSequence !== readSequence) return;
+                if (!active(token, epoch) || localWriteSequence !== readSequence) return;
                 const current = get().projects;
                 const byId = new Map(current.map((project) => [project.id, project]));
-                const changed: CanvasProject[] = [];
-                const projects = remote.map((project) => {
+                const changed: Array<{ project: CanvasProject; taskOnly: boolean }> = [];
+                const projects: CanvasProject[] = [];
+                for (const project of remote) {
                     const local = byId.get(project.id);
+                    if ((reloadedAt.get(project.id) ?? 0) > startReloadSeq) {
+                        if (local) projects.push(local);
+                        continue;
+                    }
+                    if (local && hasViewOnlyPendingSave(project.id)) {
+                        if (versions.get(project.id) === project.updatedAt) {
+                            projects.push(local);
+                            continue;
+                        }
+                        const merged = mergeViewState(project, local);
+                        versions.set(project.id, project.updatedAt);
+                        pendingSaves.set(project.id, merged);
+                        changed.push({ project: merged, taskOnly: false });
+                        projects.push(merged);
+                        continue;
+                    }
                     if (local && busy(project.id)) {
                         const merged = mergeMediaResults(local, project);
-                        if (merged !== local) changed.push(merged);
-                        return merged;
+                        if (merged !== local) changed.push({ project: merged, taskOnly: true });
+                        projects.push(merged);
+                        continue;
                     }
-                    if (local && versions.get(project.id) === project.updatedAt) return local;
+                    if (local && versions.get(project.id) === project.updatedAt) {
+                        projects.push(local);
+                        continue;
+                    }
                     versions.set(project.id, project.updatedAt);
-                    if (local) changed.push(project);
-                    return project;
-                });
+                    if (local) changed.push({ project, taskOnly: false });
+                    projects.push(project);
+                }
                 const remoteIds = new Set(remote.map((project) => project.id));
                 const removed: string[] = [];
                 for (const project of current) {
                     if (remoteIds.has(project.id)) continue;
-                    if (busy(project.id)) projects.push(project);
+                    if (busy(project.id) || (reloadedAt.get(project.id) ?? 0) > startReloadSeq) projects.push(project);
                     else { versions.delete(project.id); removed.push(project.id); }
                 }
                 set({ projects, hydrated: true, loadError: "" });
-                changed.forEach((project) => publishProject(project.id, project, busy(project.id)));
+                changed.forEach(({ project, taskOnly }) => publishProject(project.id, project, taskOnly));
                 removed.forEach((id) => publishProject(id, null));
             } catch (error) {
                 if (active(token, epoch)) set({ loadError: error instanceof Error ? error.message : "读取画布失败" });
@@ -266,6 +344,27 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
             if (!(error instanceof ApiError) || error.status !== 404) throw error;
         }
         if (!active(token, epoch)) throw new Error("登录状态已变化");
+        if (background && hasViewOnlyPendingSave(id)) {
+            if (!project) {
+                cancelSave(id);
+                versions.delete(id);
+                reloadedAt.set(id, ++reloadSequence);
+                const saveStatus = { ...get().saveStatus };
+                delete saveStatus[id];
+                set({ projects: get().projects.filter((item) => item.id !== id), saveStatus });
+                publishProject(id, null);
+                return;
+            }
+            if (project.updatedAt === baseline?.updatedAt) return;
+            const current = get().openProject(id) || baseline;
+            const merged = current ? mergeViewState(project, current) : project;
+            versions.set(id, project.updatedAt);
+            reloadedAt.set(id, ++reloadSequence);
+            pendingSaves.set(id, merged);
+            set({ projects: get().projects.map((item) => item.id === id ? merged : item) });
+            publishProject(id, merged);
+            return;
+        }
         if (background && get().openProject(id) !== baseline) throw new Error("画布同步期间发生了改动");
         if (background && busy(id)) {
             const status = get().saveStatus[id]?.state;
@@ -282,7 +381,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         if (background && project?.updatedAt === baseline?.updatedAt) return;
         if (savingProjects.has(id) || commitQueues.has(id) || deletingProjects.has(id)) throw new Error("画布正在保存，请稍后再同步");
         cancelSave(id);
-        writeSequence++;
+        reloadedAt.set(id, ++reloadSequence);
         if (project) versions.set(id, project.updatedAt);
         else versions.delete(id);
         const saveStatus = { ...get().saveStatus };
@@ -307,6 +406,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         const sessions = (source.chatSessions || []).map((session) => ({ ...session, codexThreadId: undefined, codexServiceId: undefined }));
         if (sessions.length) void saveAgentSessions(project.id, { sessions, activeSessionId: source.activeChatId || null });
         set({ projects: [project, ...get().projects] });
+        pendingContentDirty.add(project.id);
         queueProjectSave(project);
         return project.id;
     },
@@ -318,7 +418,10 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
         requireAccount();
         if (deletingProjects.has(id)) return;
         const project = get().openProject(id);
-        if (!project || Object.entries(patch).every(([key, value]) => project[key as keyof CanvasProject] === value)) return;
+        if (!project) return;
+        const changedEntries = Object.entries(patch).filter(([key, value]) => project[key as keyof CanvasProject] !== value);
+        if (!changedEntries.length) return;
+        if (changedEntries.some(([key]) => !VIEW_ONLY_KEYS.has(key))) pendingContentDirty.add(id);
         const next = { ...project, ...patch };
         set({ projects: get().projects.map((item) => item.id === id ? next : item) });
         queueProjectSave(next);
@@ -332,7 +435,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
             if (!active(token, epoch)) throw new Error("登录状态已变化");
             await deleteCanvasProjects(ids, token);
             if (!active(token, epoch)) return;
-            writeSequence++;
+            localWriteSequence++;
             const removed = get().projects.filter((project) => ids.includes(project.id));
             const saveStatus = { ...get().saveStatus };
             ids.forEach((id) => { cancelSave(id); versions.delete(id); delete saveStatus[id]; });
@@ -359,7 +462,7 @@ export const useCanvasStore = create<CanvasStore>()((set, get) => ({
                 const saved = await saveCanvasProject(token, staged, versions.get(id) || "");
                 if (!active(token, epoch)) throw new Error("登录状态已变化");
                 versions.set(id, saved.updatedAt);
-                writeSequence++;
+                localWriteSequence++;
                 const current = get().openProject(id);
                 if (!current || deletingProjects.has(id)) return;
                 let patch: Partial<CanvasProject>;
