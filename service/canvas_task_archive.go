@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -56,10 +57,35 @@ func ArchiveCanvasTaskMedia(user model.AuthUser, source, filename, contentType s
 			contentType = strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0])
 		}
 	}
-	if contentType == "" {
-		contentType = http.DetectContentType(data)
-	}
+	contentType, filename = sniffArchiveMediaType(data, filename, contentType)
 	return UploadStorageObject(WithUser(context.Background(), user), filename, contentType, data)
+}
+
+func sniffArchiveMediaType(data []byte, filename, contentType string) (string, string) {
+	detected := strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0])
+	if strings.HasPrefix(detected, "image/") {
+		contentType = detected
+		ext := ""
+		switch detected {
+		case "image/gif":
+			ext = ".gif"
+		case "image/png":
+			ext = ".png"
+		case "image/jpeg":
+			ext = ".jpg"
+		case "image/webp":
+			ext = ".webp"
+		}
+		if ext != "" && filename != "" {
+			currentExt := path.Ext(filename)
+			if currentExt == "" || oneOf(strings.ToLower(currentExt), ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif") {
+				filename = strings.TrimSuffix(filename, currentExt) + ext
+			}
+		}
+	} else if contentType == "" {
+		contentType = detected
+	}
+	return contentType, filename
 }
 
 func archiveWorkflowResults(taskID string, urls []string) ([]string, error) {

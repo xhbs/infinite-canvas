@@ -287,7 +287,7 @@ func applyCanvasOperation(ctx context.Context, data map[string]any, op, name str
 		if !ok {
 			return nil, fmt.Errorf("未找到节点 %s", str(args["nodeId"]))
 		}
-		if name != "get_node" && !oneOf(str(node["type"]), "image", "panorama", "video", "audio") {
+		if name != "get_node" && !oneOf(str(node["type"]), "image", "gif", "panorama", "video", "audio") {
 			return nil, errors.New("节点不是媒体节点")
 		}
 		return map[string]any{"ok": true, "node": node, "task": node["metadata"]}, nil
@@ -1109,6 +1109,9 @@ func arrangeCanvasNodes(data map[string]any, nodes []map[string]any, args map[st
 }
 func createCanvasMedia(data map[string]any, nodes, edges []map[string]any, op, name string, args map[string]any) (map[string]any, error) {
 	kind := "image"
+	if (name == "generate_image" || name == "edit_image") && strings.EqualFold(str(args["nodeType"]), "gif") {
+		kind = "gif"
+	}
 	if name == "generate_video" || name == "create_video_node" {
 		kind = "video"
 	}
@@ -1156,6 +1159,9 @@ func createCanvasMedia(data map[string]any, nodes, edges []map[string]any, op, n
 	}
 	meta := map[string]any{"prompt": prompt, "status": "idle", "excludeUpstreamText": true}
 	for _, key := range []string{"size", "count", "seconds", "generateAudio", "vquality", "voice", "instructions", "styleId", "voicePresetId", "model", "channelId", "workflowRef"} {
+		if kind == "gif" && key == "workflowRef" {
+			continue
+		}
 		if value, ok := args[key]; ok {
 			meta[key] = value
 		}

@@ -843,11 +843,11 @@ func imageCandidateBytes(value string) ([]byte, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		mimeType := response.Header.Get("Content-Type")
-		if mimeType == "" {
-			mimeType = http.DetectContentType(data)
+		mimeType := strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0])
+		if detected := strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]); strings.HasPrefix(detected, "image/") || mimeType == "" {
+			mimeType = detected
 		}
-		return data, strings.Split(mimeType, ";")[0], nil
+		return data, mimeType, nil
 	}
 	if strings.HasPrefix(value, "data:image/") {
 		parts := strings.SplitN(value, ",", 2)
@@ -856,6 +856,11 @@ func imageCandidateBytes(value string) ([]byte, string, error) {
 		}
 		mimeType := strings.TrimPrefix(strings.Split(strings.TrimPrefix(parts[0], "data:"), ";")[0], " ")
 		data, err := base64.StdEncoding.DecodeString(parts[1])
+		if err == nil {
+			if detected := strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]); strings.HasPrefix(detected, "image/") {
+				mimeType = detected
+			}
+		}
 		return data, mimeType, err
 	}
 	data, err := base64.StdEncoding.DecodeString(value)

@@ -50,4 +50,31 @@ func TestCanvasOperationCompatibilityAndMediaContract(t *testing.T) {
 	if err == nil {
 		t.Fatal("导入必须拒绝与 MIME 不匹配的图片数据")
 	}
+
+	gifResult, err := applyCanvasOperation(context.Background(), data, "op-gif-edit", "edit_image", map[string]any{
+		"prompt":        "animated cat",
+		"nodeType":      "gif",
+		"sourceNodeIds": []string{"source"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("edit_image gif failed: %v", err)
+	}
+	if gifResult["type"] != "gif" {
+		t.Fatalf("expected gif node type, got %#v", gifResult["type"])
+	}
+	gifNode, _ := gifResult["node"].(map[string]any)
+	if gifNode["type"] != "gif" {
+		t.Fatalf("expected node.type=gif, got %#v", gifNode["type"])
+	}
+	if _, err := applyCanvasOperation(context.Background(), data, "op-gif-status", "get_media_task_status", map[string]any{
+		"nodeId": gifNode["id"],
+	}, nil); err != nil {
+		t.Fatalf("get_media_task_status should accept gif node: %v", err)
+	}
+
+	gifBytes := []byte("GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
+	gotMime, gotFile := sniffArchiveMediaType(gifBytes, "task-0.png", "image/png")
+	if gotMime != "image/gif" || gotFile != "task-0.gif" {
+		t.Fatalf("expected image/gif + task-0.gif for GIF89a bytes, got %q %q", gotMime, gotFile)
+	}
 }

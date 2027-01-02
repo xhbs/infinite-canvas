@@ -57,9 +57,10 @@ func canvasGenerationConfig(userID string) (map[string]any, []model.PublicModelC
 
 type CanvasGeneration struct {
 	WorkflowRunInput
-	Model     string
-	ChannelID string
-	Images    []CanvasReferenceImage
+	Model        string
+	ChannelID    string
+	OutputFormat string
+	Images       []CanvasReferenceImage
 }
 
 func seedanceModel(name string) bool {
@@ -131,12 +132,17 @@ func prepareCanvasGeneration(ctx context.Context, userID string, project, args m
 		return input, err
 	}
 	node, found := canvasNode(nodes, str(args["nodeId"]))
-	kind := str(node["type"])
-	if kind == "video" {
+	nodeType := str(node["type"])
+	if nodeType == "video" {
 		return input, safeMessageError{message: "视频只能在网页手动生成"}
 	}
-	if !found || !oneOf(kind, "image", "audio") {
+	if !found || !oneOf(nodeType, "image", "gif", "audio") {
 		return input, safeMessageError{message: "请选择图片或音频生成节点"}
+	}
+	kind := nodeType
+	if nodeType == "gif" {
+		kind = "image"
+		input.OutputFormat = "gif"
 	}
 	meta := canvasNodeMetadata(node)
 	if oneOf(str(meta["status"]), "loading", "stopping") {
@@ -161,12 +167,19 @@ func prepareCanvasGeneration(ctx context.Context, userID string, project, args m
 	}
 	input.Model = firstNonEmpty(str(args["model"]), str(meta["model"]))
 	input.ChannelID = firstNonEmpty(str(args["channelId"]), str(meta["channelId"]))
-	ref := args["workflowRef"]
-	if ref == nil && str(args["model"]) == "" {
-		ref = meta["workflowRef"]
-	}
-	if ref == nil && input.Model == "" {
-		ref = prefs[kind+"WorkflowRef"]
+	var ref any
+	if nodeType == "gif" {
+		if args["workflowRef"] != nil {
+			return input, safeMessageError{message: "GIF 节点不支持图片工作流"}
+		}
+	} else {
+		ref = args["workflowRef"]
+		if ref == nil && str(args["model"]) == "" {
+			ref = meta["workflowRef"]
+		}
+		if ref == nil && input.Model == "" {
+			ref = prefs[kind+"WorkflowRef"]
+		}
 	}
 	if ref != nil {
 		encoded, err := json.Marshal(ref)
